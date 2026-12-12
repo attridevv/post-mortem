@@ -1,0 +1,17 @@
+import { createRequire } from 'module';
+import fs from 'fs';
+import { createUciEngine } from '../src/engine.js';
+import { reviewGame, CLASSES } from '../src/review.js';
+const require = createRequire(import.meta.url);
+const sfPath = process.argv[3];
+const subs = [];
+const sf = require(sfPath)('lite-single', (l) => subs.forEach((f) => f(l)));
+await new Promise((r) => setTimeout(r, 1500));
+const engine = createUciEngine((c) => sf.processCommand(c), (f) => subs.push(f));
+const book = JSON.parse(fs.readFileSync('data/openings.json', 'utf8'));
+const t = Date.now();
+const { review: r } = await reviewGame(fs.readFileSync(process.argv[2], 'utf8'), engine, { depth: +(process.argv[4] || 12), book });
+console.log('secs', (Date.now() - t) / 1000, 'opening', r.opening);
+for (const s of ['white', 'black']) console.log(s, r[s].accuracy?.toFixed(1), 'acpl', r[s].acpl.toFixed(0), 'rating', r[s].rating, JSON.stringify(r[s].counts), JSON.stringify(r[s].phases));
+for (const p of r.plies) if (!['book','best','excellent','good'].includes(p.cls)) console.log(Math.floor(p.i/2)+1, p.color, p.san, p.cls, p.loss.toFixed(1), '|', p.note);
+sf.terminate?.(); process.exit(0);

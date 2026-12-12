@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Post-Mortem — chess game review</title>
+  <meta name="description" content="Free, private game review for your chess.com games. Stockfish 19 runs in your browser." />
+  <link rel="icon" href="pieces/wN.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="#" data-home>
+      <img src="pieces/wN.svg" alt="" width="26" height="26" />
+      <span>Post&#8209;Mortem</span>
+    </a>
+    <div class="top-right">
+      <span class="engine-tag" id="engineTag">Stockfish 19 · in your browser</span>
+      <button class="mute" id="mute" type="button" aria-label="Toggle sound">🔊</button>
+    </div>
+  </header>
+
+  <main id="app"></main>
+
+  <footer class="foot">
+    Games from the public chess.com API · Engine: Stockfish 19 (GPLv3) via stockfish.js · Pieces: cburnett (CC BY-SA) · Openings: lichess chess-openings (CC0)
+  </footer>
+
+  <script type="module" src="src/app.js"></script>
+</body>
+</html>
