@@ -103,7 +103,7 @@ function sacrificed(after, move) {
   return null;
 }
 
-function uciToSan(fen, uciLine, max = 6) {
+export function uciToSan(fen, uciLine, max = 6) {
   const c = new Chess(fen);
   const out = [];
   for (const u of uciLine.slice(0, max)) {
