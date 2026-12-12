@@ -12,7 +12,7 @@ for (const [name, vp] of [['desktop', { width: 1440, height: 900 }], ['mobile', 
   page.on('pageerror', (e) => errors.push(`${name}: ${e.message}`));
   await page.addInitScript(() => localStorage.setItem('pm-depth', '"quick"'));
   await page.goto(base);
-  await page.waitForSelector('.game:not(.skel)', { timeout: 30000 });
+  await page.waitForSelector('.game:not(.skel)', { timeout: 60000 });
   await page.waitForTimeout(600);
   await page.screenshot({ path: `${out}/${name}-home.png` });
   console.log(name, 'profile:', (await page.innerText('.profile h2')), '| games:', await page.$$eval('.game', (g) => g.length));

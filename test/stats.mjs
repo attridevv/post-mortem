@@ -1,0 +1,23 @@
+// node test/stats.mjs <games.json>  — runs the stats engine on a dump of chess.com games
+import fs from 'fs';
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+const { facts, computeStats, tips, filterFacts } = await import('../src/stats.js');
+const games = JSON.parse(fs.readFileSync(process.argv[2], 'utf8')).sort((a, b) => a.end_time - b.end_time);
+const t = Date.now();
+const F = games.map((g) => facts(g));
+const S = computeStats(F);
+console.log('ms', Date.now() - t, 'games', S.n, S.overall, 'hours', S.hours.toFixed(1));
+console.log('rating', S.ratingSummary);
+console.log('streaks', S.streaks, 'ends', JSON.stringify(S.ends));
+console.log('openings', S.openings.slice(0, 8).map((o) => `${o.color} ${o.family} n${o.n} ${o.score.toFixed(0)}%`));
+console.log('first', S.firstMoves.slice(0, 4).map((x) => `${x.move} ${x.n} ${x.score.toFixed(0)}%`));
+console.log('asBlack', S.asBlack.map((x) => `${x.against} n${x.n} ${x.score.toFixed(0)}% [${x.replies.slice(0, 3).map((r) => r.move + ':' + r.n).join(' ')}]`));
+console.log('opp', S.byOpp.map((x) => `${x.label} ${x.n} ${x.score.toFixed(0)}%`), 'best win', S.bestWin, 'nemesis', S.nemesis);
+console.log('blocks', S.byBlock.map((x) => `${x.label} ${x.n} ${x.score.toFixed(0)}%`), 'session', S.byGameInSession.map((x) => `${x.label} ${x.n} ${x.score.toFixed(0)}%`));
+console.log('tilt', JSON.stringify(S.tilt));
+console.log('time', JSON.stringify({ ...S.time, curve: undefined, oppCurve: undefined }));
+console.log('habits', JSON.stringify(S.habits));
+console.log('length', S.byLength.map((x) => `${x.label} ${x.n} ${x.score.toFixed(0)}%`));
+console.log('acc', { ...S.accuracy, trend: S.accuracy.trend.length, best: S.accuracy.best?.url });
+console.log('\nTIPS'); tips(S).forEach((t) => console.log('-', t.title, '|', t.body));
+console.log('month', computeStats(filterFacts(F, { period: 'month' })).overall);

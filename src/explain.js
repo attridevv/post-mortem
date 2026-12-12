@@ -169,8 +169,11 @@ export function explainMove(fen, pv, score, { prevMove } = {}) {
     else if (['d4', 'e4', 'd5', 'e5'].includes(m.to) && m.piece !== 'p') reasons.push(`centralises the ${NAME[m.piece]}`);
     else {
       const mob0 = before.moves().length;
-      const t = new Chess(c.fen().replace(` ${them} `, ` ${me} `));
-      let mob1 = 0; try { mob1 = t.moves().length; } catch { /* illegal flip */ }
+      let mob1 = 0;
+      try {
+        const f = c.fen().split(' '); f[1] = me; f[3] = '-';
+        mob1 = new Chess(f.join(' ')).moves().length;
+      } catch { /* side-to-move flip can be illegal (e.g. giving check) */ }
       if (mob1 > mob0 + 3 && m.piece !== 'k') reasons.push(`improves the ${NAME[m.piece]}'s activity`);
     }
   }

@@ -1,31 +1,19 @@
-# Post-Mortem — chess game review
+# Post-Mortem — AttriDev's chess coach
 
-Premium-style Game Review for chess.com games, running 100% in the browser. Zero build, zero server.
+A personal, zero-build web app for one chess.com account (`attridev`, set in `src/games.js`). Stockfish 19 runs in the browser.
 
-- Enter a chess.com username → pick a game (public API, month by month) — or paste any PGN.
-- Stockfish 19 (lite, single-threaded WASM) evaluates every position (MultiPV 2) at depth 12 / 14 / 18.
-- Per-move classification: Brilliant, Great, Best, Excellent, Good, Book, Forced, Inaccuracy, Mistake, Miss, Blunder.
-- Accuracy per player (Lichess-style win% model), estimated game rating, phase accuracy (opening / middlegame / endgame).
-- Coach notes per move (hanging pieces, allowed mates, missed mates, best line, opponent's punishing reply).
-- Eval bar, clickable eval graph, best-move arrows, clocks, key-moment navigation, keyboard (← → Home End F).
-- **Retry mode**: replay your mistakes and find the better move; any move within 2.5% win chance of best counts.
-- Reviews cached in localStorage (`pm-rev:<game>:<depth>`), so re-opening is instant.
+- **Games** — every game, live: the current month is re-pulled every 30s, on tab focus, and on demand (⟳). chess.com's API caches for only 5s, so a finished game shows up within seconds. Past months are cached locally.
+- **Review** — accuracy, move classifications, coach notes, best-move-now arrow + top-2 engine lines with a rule-based "why", retry-your-mistakes, sounds, and spoken narration (🗣 / N).
+- **Insights** — deep stats over all games, filterable by period and time control: improvement plan (ranked tips), rating journey, openings (first moves, replies vs 1.e4/1.d4, per-family W/D/L, accuracy), how games end, opponent strength, time of day, session/tilt effects, time management (seconds per move vs opponents), habits (castling, early queen), accuracy, and engine move quality (deep-scan recent games).
+- **Wrapped** — a slide-by-slide story of your chess for any period.
+- **Openings** — a course for the English (White), Najdorf Sicilian and Leningrad Dutch (Black): 43 lines with commented moves, Learn and Drill modes, spaced repetition, and a check of your real games against the repertoire.
 
 ## Run
-```
-python3 -m http.server 4890   # then open http://localhost:4890
-```
-Any static host works (GitHub Pages included) — no special headers needed.
+`python3 -m http.server 4890` → http://localhost:4890 (any static host works; live at attridevv.github.io/post-mortem).
 
 ## Files
-- `src/review.js` — classification, accuracy, coach notes (pure, engine-agnostic)
-- `src/engine.js` — Stockfish UCI wrapper (Web Worker; same parser drives Node in tests)
-- `src/app.js` — UI · `styles.css` · `index.html`
-- `data/openings.json` — position → opening name, built from lichess-org/chess-openings (CC0)
-- `vendor/` — chess.js 1.4.0, stockfish.js 19.0.2 (GPLv3), `pieces/` cburnett SVGs (CC BY-SA)
+`src/app.js` UI + routing · `src/games.js` chess.com data · `src/stats.js` stats + tips · `src/insights.js` Insights/Wrapped views · `src/course.js` + `src/course-data.js` opening course · `src/review.js` classification · `src/explain.js` "why" engine · `src/engine.js` Stockfish UCI · `src/sound.js` sounds + narration · `src/board.js` board renderer.
 
-## Tests
-- `node test/run.mjs test/sample.pgn <path-to-stockfish-npm-index.js> [depth]` — CLI review
-- `node test/e2e.mjs <outdir>` / `node test/retry.mjs` — Playwright (needs a server on :4890)
-
-Note: chess.com's API blocks headless-browser user agents, so the Playwright tests set a normal UA.
+## Tests (Playwright from ~/max-workspace, server on :4890)
+`node test/e2e.mjs <outdir>` review flow · `node test/views.mjs <outdir>` all views + a full drill · `node test/sound.mjs` sound levels · `node test/stats.mjs <games.json>` stats engine · `node test/explain.mjs` explanations.
+chess.com's API blocks headless user agents, so the browser tests set a normal UA.
