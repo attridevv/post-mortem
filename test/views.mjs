@@ -39,7 +39,7 @@ for (const [name, vp] of [['desktop', { width: 1440, height: 900 }], ['mobile', 
   await page.goto(base + href); await page.waitForSelector('.trainer');
   for (let i = 0; i < 60; i++) {
     const st = await page.evaluate(async () => {
-      const { COURSES } = await import('/src/course-data.js');
+      const { COURSES } = await import(new URL('src/course-data.js', document.baseURI).href);
       const id = new URLSearchParams(location.hash.split('?')[1]).get('l');
       const line = COURSES.flatMap((c) => c.chapters.flatMap((ch) => ch.lines.map((l) => ({ ...l, side: c.side })))).find((l) => l.id === id);
       const done = !!document.querySelector('#again');
@@ -50,7 +50,7 @@ for (const [name, vp] of [['desktop', { width: 1440, height: 900 }], ['mobile', 
     if (!st.yourTurn) { await page.waitForTimeout(250); continue; }
     const idx = await page.evaluate(() => [...document.querySelectorAll('.trainer .mv')].filter((b) => !b.classList.contains('hidden')).length);
     const mv = await page.evaluate(async ({ san, moves, idx }) => {
-      const { Chess } = await import('/vendor/chess.js');
+      const { Chess } = await import(new URL('vendor/chess.js', document.baseURI).href);
       const c = new Chess(); for (let i = 0; i < idx; i++) c.move(moves[i][0]);
       const m = c.move(san); return [m.from, m.to];
     }, { san: st.line.moves[idx][0], moves: st.line.moves, idx });

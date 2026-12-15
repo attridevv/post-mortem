@@ -19,9 +19,11 @@ export function createUciEngine(send, onLine) {
     await r;
   })();
 
-  function analyse(fen, { depth = 14, multipv = 2 } = {}) {
+  // onInfo(lines) streams partial results; isStale() lets a queued job skip itself.
+  function analyse(fen, { depth = 14, multipv = 2, onInfo, isStale } = {}) {
     const job = queue.then(async () => {
       await ready;
+      if (isStale?.()) return [];
       const whiteToMove = fen.split(' ')[1] === 'w';
       const lines = [];
       const done = new Promise((res) => {
@@ -40,6 +42,7 @@ export function createUciEngine(send, onLine) {
               mate: sc[1] === 'mate' ? raw * sign : null,
               pv,
             };
+            if (onInfo) onInfo(lines.filter(Boolean));
           } else if (l.startsWith('bestmove')) {
             listener = null;
             res(lines.filter(Boolean));

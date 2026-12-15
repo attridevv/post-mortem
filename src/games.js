@@ -62,8 +62,7 @@ export async function loadAllGames({ fresh = false, onProgress } = {}) {
     months[a] = games.filter((g) => g.rules === 'chess' && g.pgn).map(slim);
     onProgress?.(++done / todo.length);
   }));
-  // a month that just ended can still receive games for a few minutes: refetch the previous one too when fresh
-  LS.set('pm-months', months);
+  LS.set('pm-months', { ...LS.get('pm-months', {}), ...months });
   const all = archives.flatMap((a) => months[a] || []);
   all.sort((x, y) => x.end_time - y.end_time);
   return { games: all, archives };
@@ -76,12 +75,14 @@ export function cachedGames() {
 // Lightweight refresh: only the current month. Returns new games since `sinceEnd`.
 export async function pullLatest() {
   const { archives = [] } = await getJSON(`${API}/games/archives`, true);
-  const months = LS.get('pm-months', {});
   const recent = archives.slice(-2); // current + previous month (month rollover)
+  const fetched = {};
   for (const a of recent) {
     const { games = [] } = await getJSON(a, true);
-    months[a] = games.filter((g) => g.rules === 'chess' && g.pgn).map(slim);
+    fetched[a] = games.filter((g) => g.rules === 'chess' && g.pgn).map(slim);
   }
+  // re-read right before writing so we never clobber months saved by a concurrent full load
+  const months = { ...LS.get('pm-months', {}), ...fetched };
   LS.set('pm-months', months);
   const all = archives.flatMap((a) => months[a] || []).sort((x, y) => x.end_time - y.end_time);
   return { games: all, archives };

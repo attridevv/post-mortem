@@ -13,6 +13,10 @@ export function arrowSVG(arrows, flipped) {
   if (!arrows.length) return '';
   const defs = arrows.map((a, i) => `<marker id="ah${i}" markerWidth="3.4" markerHeight="3.4" refX="1.9" refY="1.7" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L3.4,1.7 L0,3.4 z" fill="${a.color}"/></marker>`).join('');
   const lines = arrows.map((a, i) => {
+    if (a.circle) {
+      const [cx, cy] = squareXY(a.from, flipped);
+      return `<circle class="ring-mark" cx="${cx}" cy="${cy}" r="0.44" stroke="${a.color}" stroke-width="0.07" fill="none" opacity="${a.op || 0.85}"/>`;
+    }
     const [x1, y1] = squareXY(a.from, flipped), [x2, y2] = squareXY(a.to, flipped);
     const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy);
     const ex = x2 - (dx / len) * 0.42, ey = y2 - (dy / len) * 0.42;
