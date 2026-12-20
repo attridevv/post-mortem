@@ -3,7 +3,7 @@ import { createBrowserEngine } from './engine.js';
 import { play, playMove, isMuted, toggleMute, say, speakText, isNarrating, toggleNarrate, canNarrate, stopSpeaking } from './sound.js';
 import { createAnalysis } from './analysis.js';
 import { reviewGame, buildReview, parseGame, CLASSES } from './review.js';
-import { USER, LS, loadAllGames, pullLatest, cachedGames, loadProfile, cachedProfile, side as gameSide, openingName } from './games.js';
+import { USER, setUser, clearUser, LS, loadAllGames, pullLatest, cachedGames, loadProfile, cachedProfile, side as gameSide, openingName } from './games.js';
 import { facts, filterFacts, computeStats, tips as makeTips, summarizeReview } from './stats.js';
 import { insightsHTML, wrappedSlides, wireCharts } from './insights.js';
 import { renderCourse } from './course.js';
@@ -24,7 +24,6 @@ const POLL_MS = 30000;
 
 const state = {
   view: 'games',
-  username: USER,
   depthKey: LS.get('pm-depth', 'standard'),
   theme: LS.get('pm-theme', 'brown'),
   showBest: LS.get('pm-showbest', true),
@@ -53,6 +52,8 @@ applyTheme();
 
 // ======================= data: always up to date =======================
 async function initialLoad() {
+  paintPlayer();
+  if (!USER) { state.ready = false; render(); return; }
   state.loading = !state.games.length; state.error = ''; render();
   try {
     const [p, { games }] = await Promise.all([loadProfile(true).catch(() => state.profile), loadAllGames()]);
@@ -63,6 +64,7 @@ async function initialLoad() {
 }
 
 async function pull({ manual = false } = {}) {
+  if (!USER) { if (manual) toast('Pick a player first.'); return; }
   if (manual && !state.ready) { toast('Still loading your full history…'); return; }
   if (state.pulling || !state.ready) return; // wait for the first full load
 
@@ -265,12 +267,59 @@ function goHome() { navigate('#/'); }
 function render() {
   document.body.dataset.view = state.view;
   document.querySelectorAll('[data-nav-tab]').forEach((a) => a.classList.toggle('on', a.dataset.navTab === state.view || (state.view === 'progress' && a.dataset.navTab === 'review')));
-  if (state.view === 'games') renderHome();
+  if (!USER && ['games', 'insights', 'wrapped', 'course'].includes(state.view)) renderPick();
+  else if (state.view === 'games') renderHome();
   else if (state.view === 'progress') renderProgress();
   else if (state.view === 'insights') renderInsights();
   else if (state.view === 'wrapped') renderWrapped();
   else if (state.view === 'course') renderCourse($app, { games: state.games, user: USER, play, say, navigate });
   else renderReview();
+}
+
+// ---------- pick a player ----------
+function renderPick(err = '') {
+  $app.innerHTML = `
+    <section class="hero pick">
+      <div class="eyebrow">Free game review · Stockfish 19 · runs in your browser</div>
+      <h1>Every game has a <em>story</em>.</h1>
+      <p class="pick-sub">Type your chess.com username. Post-Mortem pulls your last 12 months of games and reviews any of them move by move: accuracy, blunders, best moves, and why.</p>
+      <form class="pick-form card glass" id="pickForm" autocomplete="off">
+        <label for="pickUser" class="kicker">chess.com username</label>
+        <div class="pick-row">
+          <input id="pickUser" name="u" placeholder="your username" spellcheck="false" autocapitalize="off" required />
+          <button class="btn primary" id="pickGo" type="submit">Review my games</button>
+        </div>
+        <div class="pick-err" id="pickErr" role="alert">${esc(err)}</div>
+      </form>
+      <p class="pick-note">Nothing to sign up for. Your games stay in this browser.</p>
+    </section>
+    <details class="paste">
+      <summary>No chess.com account? Paste a PGN instead</summary>
+      <textarea id="pgn" placeholder="[Event &quot;Club game&quot;]&#10;1. e4 e5 2. Nf3 …"></textarea>
+      <button class="btn" id="pgnGo">Review this PGN</button>
+    </details>`;
+  const f = $app.querySelector('#pickForm');
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = $app.querySelector('#pickGo'), out = $app.querySelector('#pickErr');
+    btn.disabled = true; btn.textContent = 'Looking up…'; out.textContent = '';
+    try {
+      await setUser($app.querySelector('#pickUser').value);
+      state.games = []; state.profile = null; state.newGames = []; state.lastPull = null; state.filter = 'all'; state.shown = 30;
+      invalidateStats();
+      if (state.view !== 'games') navigate('#/');
+      initialLoad();
+    } catch (er) { out.textContent = er.message; btn.disabled = false; btn.textContent = 'Review my games'; }
+  };
+  $app.querySelector('#pgnGo').onclick = () => { const v = $app.querySelector('#pgn').value; if (v.trim()) startReview(v, {}); };
+  setTimeout(() => $app.querySelector('#pickUser')?.focus({ preventScroll: true }), 0);
+}
+
+function paintPlayer() {
+  const b = document.getElementById('playerBtn');
+  if (!b) return;
+  b.hidden = !USER;
+  b.innerHTML = USER ? `<span>@${esc(USER)}</span><small>switch</small>` : '';
 }
 
 // ---------- home ----------
@@ -295,7 +344,7 @@ function profileCard() {
       <div>
         <div class="kicker">chess.com</div>
         <h2>${esc(p.name || p.username)}</h2>
-        <div class="meta-line"><a href="${esc(p.url)}" target="_blank" rel="noopener">@AttriDev ↗</a>${p.location ? ` · ${esc(p.location)}` : ''}${p.league ? ` · ${esc(p.league)} league` : ''}</div>
+        <div class="meta-line"><a href="${esc(p.url)}" target="_blank" rel="noopener">@${esc(p.username)} ↗</a>${p.location ? ` · ${esc(p.location)}` : ''}${p.league ? ` · ${esc(p.league)} league` : ''}</div>
       </div>
     </div>
     <div class="ratings">${modes}</div>
@@ -483,6 +532,13 @@ function paintMute() { $mute.textContent = isMuted() ? '🔇' : '🔊'; $mute.ti
 $mute.onclick = () => { toggleMute(); paintMute(); };
 paintMute();
 document.querySelector('[data-home]').addEventListener('click', (e) => { e.preventDefault(); goHome(); });
+document.getElementById('playerBtn').onclick = () => {
+  clearUser();
+  state.games = []; state.profile = null; state.ready = false; state.lastPull = null; state.newGames = [];
+  invalidateStats(); paintPlayer(); paintPull();
+  document.getElementById('pullAgo').textContent = '';
+  navigate('#/');
+};
 document.getElementById('pullBtn').onclick = () => pull({ manual: true });
 
 route();

@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Post-Mortem — AttriDev's chess</title>
-  <meta name="description" content="AttriDev's personal chess coach: game review, deep stats, Wrapped and an opening course. Stockfish 19 in the browser." />
+  <title>Post-Mortem — free chess game review</title>
+  <meta name="description" content="Type your chess.com username and review any game move by move: accuracy, blunders, best moves and why. Deep stats, Wrapped and an opening course. Stockfish 19 in your browser, free." />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
   <meta name="theme-color" content="#161512" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -26,6 +26,7 @@
     </nav>
     <div class="top-right">
       <span class="engine-tag" id="engineTag"><i class="pulse idle"></i>Stockfish 19 · in your browser</span>
+      <button class="player-btn" id="playerBtn" type="button" title="Review a different player" hidden></button>
       <span class="pull-ago" id="pullAgo"></span>
       <button class="icon-btn" id="pullBtn" type="button" title="Pull latest games now" aria-label="Pull latest games">⟳</button>
       <button class="icon-btn" id="mute" type="button" aria-label="Toggle sound">🔊</button>

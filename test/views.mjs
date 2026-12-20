@@ -10,6 +10,7 @@ for (const [name, vp] of [['desktop', { width: 1440, height: 900 }], ['mobile', 
   const page = await browser.newPage({ viewport: vp, userAgent: UA });
   page.on('console', (m) => m.type() === 'error' && errors.push(`${name}: ${m.text()}`));
   page.on('pageerror', (e) => errors.push(`${name}: ${e.message}`));
+  await page.addInitScript(() => localStorage.setItem('pm-user', '"attridev"'));
   await page.goto(base);
   await page.waitForSelector('.game:not(.skel)', { timeout: 60000 });
   await page.waitForTimeout(500);

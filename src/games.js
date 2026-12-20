@@ -1,8 +1,5 @@
-// chess.com data layer for one player: all archives, cached past months,
+// chess.com data layer for whichever player the visitor picks: archives, cached past months,
 // live current month (5s CDN cache on chess.com's side, so a pull is near real-time).
-
-export const USER = 'attridev';
-const API = `https://api.chess.com/pub/player/${USER}`;
 
 const LS = {
   get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
@@ -14,6 +11,31 @@ const LS = {
   },
 };
 export { LS };
+
+// The player being reviewed. A live binding: importers always see the current value.
+export let USER = (LS.get('pm-user', '') || '').toLowerCase();
+const api = () => `https://api.chess.com/pub/player/${encodeURIComponent(USER)}`;
+const MAX_MONTHS = 12; // keep big accounts fast and inside localStorage
+
+// Look a player up, then switch to them. Clears the previous player's cached games and stats.
+export async function setUser(name) {
+  const u = String(name || '').trim().replace(/^@/, '').toLowerCase();
+  if (!/^[a-z0-9_-]{3,25}$/.test(u)) throw new Error('That doesn’t look like a chess.com username.');
+  let r;
+  try { r = await fetch(`https://api.chess.com/pub/player/${u}`); } catch { throw new Error('Couldn’t reach chess.com. Check your connection and try again.'); }
+  if (r.status === 404) throw new Error(`No chess.com player called “${u}”.`);
+  if (!r.ok) throw new Error(`chess.com API error (${r.status}). Try again in a moment.`);
+  if (u !== USER) {
+    ['pm-months', 'pm-profile', 'pm-sum', 'pm-done'].forEach((k) => localStorage.removeItem(k));
+    Object.keys(localStorage).filter((k) => k.startsWith('pm-rev:')).forEach((k) => localStorage.removeItem(k));
+  }
+  USER = u; LS.set('pm-user', u);
+  return u;
+}
+export function clearUser() {
+  USER = ''; localStorage.removeItem('pm-user');
+  ['pm-months', 'pm-profile', 'pm-sum', 'pm-done'].forEach((k) => localStorage.removeItem(k));
+}
 
 // Drop the oldest cached engine evaluations to free space.
 export function pruneReviews(n) {
@@ -43,7 +65,7 @@ const slim = (g) => ({
 });
 
 export async function loadProfile(fresh = false) {
-  const [profile, stats] = await Promise.all([getJSON(API, fresh), getJSON(`${API}/stats`, fresh).catch(() => ({}))]);
+  const [profile, stats] = await Promise.all([getJSON(api(), fresh), getJSON(`${api()}/stats`, fresh).catch(() => ({}))]);
   const p = { ...profile, stats };
   LS.set('pm-profile', p);
   return p;
@@ -52,13 +74,15 @@ export const cachedProfile = () => LS.get('pm-profile', null);
 
 // All games, oldest -> newest. Past months come from cache; the current month is always refetched.
 export async function loadAllGames({ fresh = false, onProgress } = {}) {
-  const { archives = [] } = await getJSON(`${API}/games/archives`, true);
+  const { archives: allArchives = [] } = await getJSON(`${api()}/games/archives`, true);
+  const archives = allArchives.slice(-MAX_MONTHS);
   const months = LS.get('pm-months', {});
   const last = archives[archives.length - 1];
   const todo = archives.filter((a) => a === last || !months[a] || fresh === 'all');
   let done = 0;
   await Promise.all(todo.map(async (a) => {
-    const { games = [] } = await getJSON(a, a === last || fresh);
+    let games;
+    try { ({ games = [] } = await getJSON(a, a === last || fresh)); } catch { onProgress?.(++done / todo.length); return; } // skip a broken month, don't fail the whole load
     months[a] = games.filter((g) => g.rules === 'chess' && g.pgn).map(slim);
     onProgress?.(++done / todo.length);
   }));
@@ -74,11 +98,13 @@ export function cachedGames() {
 
 // Lightweight refresh: only the current month. Returns new games since `sinceEnd`.
 export async function pullLatest() {
-  const { archives = [] } = await getJSON(`${API}/games/archives`, true);
+  const { archives: allArchives = [] } = await getJSON(`${api()}/games/archives`, true);
+  const archives = allArchives.slice(-MAX_MONTHS);
   const recent = archives.slice(-2); // current + previous month (month rollover)
   const fetched = {};
   for (const a of recent) {
-    const { games = [] } = await getJSON(a, true);
+    let games;
+    try { ({ games = [] } = await getJSON(a, true)); } catch { continue; }
     fetched[a] = games.filter((g) => g.rules === 'chess' && g.pgn).map(slim);
   }
   // re-read right before writing so we never clobber months saved by a concurrent full load

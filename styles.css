@@ -746,3 +746,19 @@ button.adv:hover { background: rgba(255,255,255,.05); color: var(--ink); }
   .keys { display: none; }
   .acc-grid { grid-template-columns: 1fr; }
 }
+
+/* ---------- pick a player ---------- */
+.hero.pick { margin-top: 8vh; }
+.pick-sub { color: var(--ink-2); font-size: 16px; line-height: 1.6; max-width: 560px; margin: 0 auto 26px; }
+.pick-form { max-width: 520px; margin: 0 auto; padding: 18px; text-align: left; }
+.pick-row { display: flex; gap: 10px; }
+.pick-row input { flex: 1; min-width: 0; background: var(--panel-2); border: 1px solid var(--line); color: inherit; border-radius: 10px; padding: 12px 14px; font: 500 16px var(--mono, monospace); outline: none; transition: border-color .15s; }
+.pick-row input:focus { border-color: var(--accent); }
+.pick-err { color: #e8765f; font-size: 13.5px; min-height: 18px; margin-top: 8px; }
+.pick-note { color: var(--ink-3); font-size: 13px; margin-top: 14px; }
+body[data-view="games"] .paste { max-width: 760px; margin-left: auto; margin-right: auto; }
+.player-btn { display: inline-flex; align-items: baseline; gap: 6px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 9px; padding: 7px 10px; font: 600 12.5px var(--mono, monospace); color: inherit; cursor: pointer; }
+.player-btn small { color: var(--accent-2); font-weight: 500; }
+.player-btn:hover { border-color: var(--line-2); }
+.player-btn[hidden] { display: none; }
+@media (max-width: 560px) { .pick-row { flex-direction: column; } .player-btn small { display: none; } }
