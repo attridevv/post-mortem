@@ -1,5 +1,6 @@
 // Deep stats over a player's games (pure functions, no DOM).
 import { side, quickParse, openingName, openingFamily } from './games.js';
+import { errorDetails, SUMMARY_VERSION } from './patterns.js';
 
 const pct = (a, b) => (b ? (a / b) * 100 : 0);
 const avg = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null);
@@ -43,10 +44,27 @@ export function facts(g, summaries = {}) {
   };
 }
 
-export function filterFacts(all, { period = 'all', tc = 'all' } = {}) {
-  const now = Date.now();
-  const cut = { month: 31, '3m': 92, year: 366, all: Infinity }[period] ?? Infinity;
-  return all.filter((f) => (tc === 'all' || f.tc === tc) && (now - f.end.getTime()) / 864e5 <= cut);
+// period: '7d' | '30d' | '30g' (last 30 games) | 'since' (start of last month) | 'custom' (from/to 'YYYY-MM-DD') | 'all'
+export function filterFacts(all, { period = 'all', tc = 'all', from, to } = {}) {
+  let F = all.filter((f) => tc === 'all' || f.tc === tc);
+  const now = Date.now(), day = 864e5;
+  if (period === '7d') F = F.filter((f) => now - f.end.getTime() <= 7 * day);
+  else if (period === '30d') F = F.filter((f) => now - f.end.getTime() <= 30 * day);
+  else if (period === '30g') F = F.slice(-30);
+  else if (period === 'since') { const d = new Date(); const s = new Date(d.getFullYear(), d.getMonth() - 1, 1); F = F.filter((f) => f.end >= s); }
+  else if (period === 'custom') {
+    const a = from ? new Date(`${from}T00:00:00`) : null, b = to ? new Date(`${to}T23:59:59`) : null;
+    F = F.filter((f) => (!a || f.end >= a) && (!b || f.end <= b));
+  }
+  return F;
+}
+export function periodLabel({ period, from, to }) {
+  if (period === '7d') return 'Last 7 days';
+  if (period === '30d') return 'Last 30 days';
+  if (period === '30g') return 'Last 30 games';
+  if (period === 'since') { const d = new Date(); return `Since ${new Date(d.getFullYear(), d.getMonth() - 1, 1).toLocaleDateString('en', { day: 'numeric', month: 'short' })}`; }
+  if (period === 'custom') { const f = (x) => (x ? new Date(`${x}T00:00:00`).toLocaleDateString('en', { day: 'numeric', month: 'short' }) : '…'); return `${f(from)} – ${f(to)}`; }
+  return 'All time';
 }
 
 export function computeStats(F) {
@@ -238,63 +256,6 @@ export function computeStats(F) {
   return S;
 }
 
-// Turn stats into concrete, prioritised advice.
-export function tips(S, { courses = [] } = {}) {
-  const out = [];
-  if (!S.n) return out;
-  const push = (weight, title, body, action) => out.push({ weight, title, body, action });
-  const T = S.time;
-  if (T && S.overall.l) {
-    const tPct = pct(T.timeouts, S.overall.l);
-    if (tPct >= 15) push(tPct, `${Math.round(tPct)}% of your losses are on time`, `You average ${T.perMove.opening?.toFixed(1)}s per move in the opening but drop into time trouble in ${Math.round(T.lowClock)}% of games. When you get low, you score ${Math.round(T.lowClockScore)}% vs ${Math.round(T.okClockScore)}% otherwise. Play the opening faster from memory and budget ~${Math.round((S.byTc.rapid ? 600 : 180) / 40)}s a move.`, 'openings');
-  }
-  if (T && T.lowClockScore && T.okClockScore - T.lowClockScore >= 8 && !out.some((t) => t.title.includes('on time'))) {
-    push(T.okClockScore - T.lowClockScore, 'Time trouble is costing you', `In ${Math.round(T.lowClock)}% of games you drop under 10% of your clock, and you score just ${Math.round(T.lowClockScore)}% in those (vs ${Math.round(T.okClockScore)}%). You spend ${T.perMove.middlegame?.toFixed(1)}s a move in the middlegame — decide faster in normal positions and save time for the critical ones.`);
-  }
-  const abandons = S.ends.loss.abandoned || 0;
-  if (abandons >= 5) push(Math.min(30, abandons), `${abandons} games lost by abandoning`, 'Those are free points handed over. If you need to stop, resign or finish the game — or only start a game when you have the full time.');
-  const ab = S.tilt;
-  if (ab && ab.after2Loss.n >= 15 && S.overall && scorePct(S.overall) - ab.after2Loss.score >= 8) {
-    push(scorePct(S.overall) - ab.after2Loss.score + 4, 'Two losses in a row? Stop.', `After two straight losses you score only ${Math.round(ab.after2Loss.score)}% (${ab.after2Loss.n} games), well below your ${Math.round(scorePct(S.overall))}% average. That’s tilt — take a break or review the losses here first.`);
-  } else if (ab && ab.afterLoss.n >= 8 && ab.afterWin.n >= 8 && ab.afterWin.score - ab.afterLoss.score >= 6) {
-    push(ab.afterWin.score - ab.afterLoss.score + 5, 'Tilt is real for you', `Right after a loss you score ${Math.round(ab.afterLoss.score)}%, after a win ${Math.round(ab.afterWin.score)}%${ab.after2Loss.n >= 5 ? ` — and only ${Math.round(ab.after2Loss.score)}% after two losses in a row` : ''}. Rule: two losses in a row = stop for the day, or review the loss here first.`);
-  }
-  const gs = S.byGameInSession;
-  if (gs && gs[3].n >= 10 && gs[0].score - gs[3].score >= 6) push(gs[0].score - gs[3].score, 'Your long sessions cost you', `You score ${Math.round(gs[0].score)}% in the first game of a session but ${Math.round(gs[3].score)}% from game 4 on. Cap sessions at 3 games.`);
-  if (gs && gs[0].n >= 15 && Math.max(gs[1].score, gs[2].score) - gs[0].score >= 5) push(Math.max(gs[1].score, gs[2].score) - gs[0].score, 'You start sessions cold', `Your first game of a session scores ${Math.round(gs[0].score)}%, games 2–3 score ${Math.round((gs[1].score + gs[2].score) / 2)}%. Warm up with 5 minutes of puzzles (or a quick review here) before the first rated game.`);
-  const blocks = S.byBlock.filter((b) => b.n >= 20).sort((a, b) => b.score - a.score);
-  if (blocks.length >= 2 && blocks[0].score - blocks[blocks.length - 1].score >= 8) {
-    const hi = blocks[0], lo = blocks[blocks.length - 1];
-    push(hi.score - lo.score, `${hi.label} you, ${lo.label.toLowerCase()} you`, `You score ${Math.round(hi.score)}% in the ${hi.label.toLowerCase()} and ${Math.round(lo.score)}% at ${lo.label === 'Night' ? 'night' : `in the ${lo.label.toLowerCase()}`} (${lo.n} games). Play rated games when you’re sharp; keep ${lo.label === 'Night' ? 'late-night' : lo.label.toLowerCase()} games unrated.`);
-  }
-  const H = S.habits;
-  if (H && H.notCastled.n >= 8 && H.castled.score - H.notCastled.score >= 8) push(H.castled.score - H.notCastled.score, 'Castle. Every game.', `You score ${Math.round(H.castled.score)}% when you castle and ${Math.round(H.notCastled.score)}% when you don't (${H.notCastled.n} games). ${H.earlyCastle.n >= 5 ? `Castling by move 10 scores ${Math.round(H.earlyCastle.score)}%.` : ''}`);
-  if (H && H.queenEarly.n >= 8 && H.queenLate.score - H.queenEarly.score >= 6) push(H.queenLate.score - H.queenEarly.score, 'Stop bringing the queen out early', `Moving your queen in the first 5 moves: ${Math.round(H.queenEarly.score)}% score (${H.queenEarly.n} games) vs ${Math.round(H.queenLate.score)}% when you develop minor pieces first.`);
-  if (H && H.quickLosses >= 5) push(H.quickLosses / S.n * 100, `${H.quickLosses} losses in 20 moves or fewer`, 'Short losses usually mean an opening trap or a hung piece. Before every move, check: what does their last move attack? Is anything of mine undefended?', 'openings');
-  // openings
-  const weak = S.openings.filter((o) => o.n >= 6).sort((a, b) => a.score - b.score)[0];
-  const strong = S.openings.filter((o) => o.n >= 6).sort((a, b) => b.score - a.score)[0];
-  if (weak && weak.score < 45) push(50 - weak.score, `${weak.family} is your problem opening`, `As ${weak.color === 'w' ? 'White' : 'Black'} you score ${Math.round(weak.score)}% in ${weak.n} games. ${courseHint(weak, courses)}`, 'openings');
-  if (strong && strong.score >= 55) push(4, `Keep playing the ${strong.family}`, `${Math.round(strong.score)}% score in ${strong.n} games as ${strong.color === 'w' ? 'White' : 'Black'} — it suits you.`);
-  const bd = S.asBlack.find((x) => x.against === 'd4'), be = S.asBlack.find((x) => x.against === 'e4');
-  if (bd && bd.n >= 6 && bd.score < 48) push(48 - bd.score + 3, `Against 1.d4 you score ${Math.round(bd.score)}%`, 'Build one reliable answer and learn it properly — the Dutch course covers 1.d4 (and 1.c4 / 1.Nf3).', 'openings');
-  if (be && be.n >= 6 && be.score < 48) push(48 - be.score + 3, `Against 1.e4 you score ${Math.round(be.score)}%`, `Your most common reply is 1…${be.replies[0]?.move}. The Sicilian course gives you one main system plus answers to the anti-Sicilians.`, 'openings');
-  if (S.engine) {
-    const E = S.engine;
-    if (E.perGame.blunder >= 1) push(E.perGame.blunder * 12, `${E.perGame.blunder.toFixed(1)} blunders per game`, `Most of your errors come in the ${Object.entries(E.errPhase).sort((a, b) => b[1] - a[1])[0][0]}. ${E.hung ? `You left pieces hanging ${E.hung} times in reviewed games.` : ''} Do a blunder-check before every move: checks, captures, threats — for both sides.`);
-    if (E.missedWins >= 3) push(E.missedWins * 2, `${E.missedWins} missed chances to punish`, 'Your opponent blundered and you didn’t take it. After every opponent move ask: "what did that just allow?" Use Retry mode on the Miss moves.');
-  }
-  if (S.accuracy?.n >= 5 && S.accuracy.inWins != null && S.accuracy.inLosses != null && S.accuracy.inWins - S.accuracy.inLosses > 15) {
-    push(6, 'Your losses are "one bad moment" games', `Average accuracy ${Math.round(S.accuracy.inWins)}% in wins vs ${Math.round(S.accuracy.inLosses)}% in losses — the gap is a few big errors, not general play. Review losses here and drill them in Retry.`);
-  }
-  return out.sort((a, b) => b.weight - a.weight).slice(0, 8);
-}
-
-function courseHint(o, courses) {
-  const c = courses.find((c) => (o.color === 'w' && c.side === 'w') || (o.color === 'b' && c.side === 'b'));
-  return c ? `Consider switching to your ${c.name} repertoire (see Openings).` : 'Study its main ideas or switch to a system you know.';
-}
-
 export { pct, avg, scorePct };
 
 // Compact engine summary of one reviewed game, from the player's point of view.
@@ -305,6 +266,7 @@ export function summarizeReview(review, color) {
   mine.filter((p) => ['mistake', 'blunder', 'miss'].includes(p.cls)).forEach((p) => { errorsByPhase[p.phase]++; });
   const firstNonBook = mine.find((p) => p.cls !== 'book');
   return {
+    v: SUMMARY_VERSION, errors: errorDetails(review, color),
     accuracy: me.accuracy, oppAccuracy: opp.accuracy, counts: me.counts, phases: me.phases, errorsByPhase,
     leftBook: firstNonBook ? Math.floor(firstNonBook.i / 2) + 1 : null,
     hung: mine.filter((p) => /hanging/.test(p.note)).length,

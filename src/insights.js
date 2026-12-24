@@ -1,5 +1,7 @@
-// Insights dashboard + "Wrapped" story, rendered from computeStats() output.
+// Insights + Mistakes pages, rendered from computeStats() / aggregate() output.
 import { scorePct } from './stats.js';
+import { Chess } from '../vendor/chess.js';
+import { boardHTML } from './board.js';
 
 export const TC_COLORS = { rapid: '#25a898', blitz: '#c98f2c', bullet: '#8b74e8', daily: '#8a8f98' }; // validated vs #1c1e23
 const WIN = '#73a542', DRAW = '#8a8f98', LOSS = '#d9503c';
@@ -16,10 +18,10 @@ function wdl(r, { wide = false } = {}) {
 }
 const scoreTxt = (r) => `<b class="score ${scorePct(r) >= 55 ? 'good' : scorePct(r) < 45 ? 'bad' : ''}">${r0(scorePct(r))}%</b>`;
 
-function lineChart(series, { h = 180, yFmt = (v) => v, xFmt = (t) => new Date(t).toLocaleDateString('en', { month: 'short', year: '2-digit' }), id } = {}) {
+function lineChart(series, { w = 640, h = 180, yFmt = (v) => v, xFmt = (t) => new Date(t).toLocaleDateString('en', { month: 'short', year: '2-digit' }), id } = {}) {
   const pts = series.flatMap((s) => s.points);
   if (pts.length < 2) return '<div class="muted">Not enough data yet.</div>';
-  const W = 640, H = h, P = { l: 40, r: 12, t: 10, b: 22 };
+  const W = w, H = h, P = { l: 40, r: 12, t: 10, b: 22 };
   const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
   const x0 = Math.min(...xs), x1 = Math.max(...xs);
   let y0 = Math.min(...ys), y1 = Math.max(...ys);
@@ -67,173 +69,149 @@ function bars(items, { h = 120, label = (it) => it.label, value = (it) => it.sco
 const stat = (big, small, extra = '') => `<div class="stat"><b>${big}</b><span>${small}</span>${extra}</div>`;
 const sec = (id, title, sub, body) => `<section class="ins-sec" id="${id}"><div class="sec-head"><h2>${title}</h2>${sub ? `<p>${sub}</p>` : ''}</div>${body}</section>`;
 
-// ---------- Insights page ----------
-export function insightsHTML(S, { period, tc, tipsList, scan, coursesById = {} }) {
-  const filters = `<div class="ins-filters">
-    <div class="seg">${[['month', '30 days'], ['3m', '3 months'], ['year', '12 months'], ['all', 'All time']].map(([k, l]) => `<button data-period="${k}" class="${period === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-    <div class="seg">${['all', 'rapid', 'blitz', 'bullet'].map((k) => `<button data-tc="${k}" class="${tc === k ? 'on' : ''}">${k === 'all' ? 'All' : k[0].toUpperCase() + k.slice(1)}</button>`).join('')}</div>
-    <a class="btn small" href="#/wrapped">▶ Play my Wrapped</a>
-  </div>`;
-  if (!S.n) return `${filters}<div class="empty">No games in this range.</div>`;
-  const O = S.overall;
 
-  const overview = `<div class="stats-row">
-    ${stat(S.n, 'games')}
-    ${stat(`${r0(scorePct(O))}%`, 'score', `<div class="mini-wdl">${wdl(O, { wide: true })}<small>${O.w}W ${O.d}D ${O.l}L</small></div>`)}
-    ${stat(`${S.hours.toFixed(0)}h`, 'at the board')}
-    ${stat(S.streaks.longestWin, 'longest win streak')}
-    ${stat(S.accuracy.n ? `${r0(S.accuracy.avg)}%` : '—', `avg accuracy <small>(${S.accuracy.n} reviewed)</small>`)}
-  </div>`;
+const row = (label, r, extra = '') => `<div class="irow ${r.n ? '' : 'zero'}"><span class="il">${label}</span><span class="in">${r.n || '—'}</span>${wdl(r)}${r.n ? scoreTxt(r) : '<span class="score"></span>'}${extra}</div>`;
+const card = (title, body, sub = '') => `<section class="icard"><div class="ihead"><h3>${title}</h3>${sub ? `<span>${sub}</span>` : ''}</div>${body}</section>`;
+const kpi = (big, small, cls = '') => `<div class="kpi ${cls}"><b>${big}</b><span>${small}</span></div>`;
+const GRADE = [[90, 'Excellent', '#81b64c'], [80, 'Good', '#95b776'], [70, 'Okay', '#f0c13a'], [55, 'Shaky', '#f59a3c'], [0, 'Poor', '#e02f22']];
+const gradeOf = (a) => GRADE.find(([t]) => a >= t);
+const secs = (s) => (s == null ? '—' : s < 60 ? `${s.toFixed(1)}s` : `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`);
+const signed = (v) => `${v > 0 ? '+' : v < 0 ? '−' : '±'}${Math.abs(Math.round(v))}`;
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
-  const ratingSeries = Object.entries(S.rating).filter(([, a]) => a.length > 1).map(([k, a]) => ({ name: k[0].toUpperCase() + k.slice(1), color: TC_COLORS[k] || '#8a8f98', points: a.map((p) => ({ x: p.t, y: p.r })) }));
-  const rs = Object.entries(S.ratingSummary).filter(([, v]) => v.games > 1).map(([k, v]) => `<div class="rs"><i style="background:${TC_COLORS[k]}"></i><b>${k}</b> ${v.now} <span class="${v.now >= v.start ? 'up' : 'down'}">${v.now >= v.start ? '▲' : '▼'}${Math.abs(v.now - v.start)}</span> <small>peak ${v.peak} · low ${v.low}</small></div>`).join('');
-  const rating = sec('rating', 'Rating journey', 'Every rated game, by time control.', `<div class="card">${lineChart(ratingSeries, { id: 'ratingChart' })}<div class="rs-row">${rs}</div></div>`);
-
-  const plan = sec('plan', 'Your improvement plan', 'Ranked by how many points each one is costing you.', `<div class="tips">${tipsList.map((t, i) => `<div class="tipc card"><span class="tn">${i + 1}</span><div><h3>${esc(t.title)}</h3><p>${esc(t.body)}</p>${t.action === 'openings' ? '<a class="tlink" href="#/course">Open the opening course →</a>' : ''}</div></div>`).join('') || '<div class="muted">Play a few more games for advice.</div>'}</div>`);
-
-  // openings
-  const openRows = (color) => S.openings.filter((o) => o.color === color).slice(0, 10).map((o) => `
-    <tr><td><b>${esc(o.family)}</b><small>${o.top.map((t) => `${esc(t.name.replace(o.family, '').trim() || 'main')} (${t.n})`).join(' · ')}</small></td>
-    <td class="num">${o.n}</td><td>${wdl(o)}</td><td class="num">${scoreTxt(o)}</td><td class="num">${o.acc != null ? `${r0(o.acc)}%` : '—'}</td></tr>`).join('');
-  const table = (color) => `<table class="tbl"><thead><tr><th>${color === 'w' ? 'As White — openings you faced' : 'As Black'}</th><th>Games</th><th>W/D/L</th><th>Score</th><th>Acc.</th></tr></thead><tbody>${openRows(color)}</tbody></table>`;
-  const firstMoves = S.firstMoves.slice(0, 5).map((m) => `<div class="mv-chip"><b>1.${esc(m.move)}</b> ${m.n} games ${wdl(m)} ${scoreTxt(m)}</div>`).join('');
-  const blackVs = S.asBlack.filter((x) => x.n >= 2).map((x) => `<div class="card vs">
-      <div class="kicker">vs 1.${x.against === 'other' ? '…other' : esc(x.against)}</div>
-      <div class="vs-top"><b>${x.n}</b> games ${wdl(x, { wide: true })} ${scoreTxt(x)}</div>
-      ${x.replies.slice(0, 4).map((r) => `<div class="reply"><span>1…${esc(r.move)}</span><span class="muted">${r.n}</span>${wdl(r)}${scoreTxt(r)}</div>`).join('')}
-    </div>`).join('');
-  const openings = sec('openings', 'Openings', 'What you play, what you face, and how it goes.', `
-    <div class="card"><div class="kicker">Your first moves as White</div><div class="chips">${firstMoves}</div></div>
-    <div class="vs-grid">${blackVs}</div>
-    <div class="grid2"><div class="card scroll-x">${table('w')}</div><div class="card scroll-x">${table('b')}</div></div>
-    ${S.engine?.leftBook ? `<p class="muted">On average you leave known theory at move ${S.engine.leftBook.toFixed(1)} (from ${S.engine.games} engine-reviewed games).</p>` : ''}`);
-
-  // results
-  const endList = (o) => Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<div class="end"><span>${HOW[k] || k}</span><b>${v}</b></div>`).join('');
-  const results = sec('results', 'How games end', '', `<div class="grid3">
-    <div class="card"><div class="kicker">Your wins (${O.w})</div>${endList(S.ends.win)}</div>
-    <div class="card"><div class="kicker">Your losses (${O.l})</div>${endList(S.ends.loss)}</div>
-    <div class="card"><div class="kicker">Colour & time control</div>
-      <div class="reply"><span>White</span><span class="muted">${S.byColor.w.n}</span>${wdl(S.byColor.w)}${scoreTxt(S.byColor.w)}</div>
-      <div class="reply"><span>Black</span><span class="muted">${S.byColor.b.n}</span>${wdl(S.byColor.b)}${scoreTxt(S.byColor.b)}</div>
-      ${Object.entries(S.byTc).map(([k, r]) => `<div class="reply"><span>${k}</span><span class="muted">${r.n}</span>${wdl(r)}${scoreTxt(r)}</div>`).join('')}
-    </div></div>
-    <div class="grid2">
-      <div class="card"><div class="kicker">By opponent strength</div>${S.byOpp.map((b) => `<div class="reply"><span>${b.label}</span><span class="muted">${b.n}</span>${wdl(b)}${scoreTxt(b)}</div>`).join('')}
-        ${S.bestWin ? `<p class="note">Best win: <a href="${esc(S.bestWin.url)}" target="_blank" rel="noopener">${esc(S.bestWin.name)} (${S.bestWin.rating})</a> by ${HOW[S.bestWin.how] || S.bestWin.how}.</p>` : ''}
-        ${S.nemesis ? `<p class="note">Nemesis: <b>${esc(S.nemesis.name)}</b> — ${S.nemesis.w}W ${S.nemesis.d}D ${S.nemesis.l}L in ${S.nemesis.n} games.</p>` : ''}</div>
-      <div class="card"><div class="kicker">By game length</div>${S.byLength.map((b) => `<div class="reply"><span>${b.label}</span><span class="muted">${b.n}</span>${wdl(b)}${scoreTxt(b)}</div>`).join('')}
-        <p class="note">You resign on average at move ${r0(S.habits.resignMove)} · ${S.habits.mates} checkmates delivered, ${S.habits.mated} received.</p></div>
-    </div>`);
-
-  // when
-  const when = sec('when', 'When you play best', 'Score by hour of day (bar height = score, darker = more games). Dashed line = 50%.', `
-    <div class="card">${bars(S.byHour.map((r, i) => ({ ...r, label: `${i}h`, score: scorePct(r) })), {})}</div>
-    <div class="grid3">
-      <div class="card"><div class="kicker">Time of day</div>${S.byBlock.map((b) => `<div class="reply"><span>${b.label}</span><span class="muted">${b.n}</span>${wdl(b)}${scoreTxt(b)}</div>`).join('')}</div>
-      <div class="card"><div class="kicker">Game # in a session</div>${S.byGameInSession.map((b) => `<div class="reply"><span>${b.label}</span><span class="muted">${b.n}</span>${wdl(b)}${scoreTxt(b)}</div>`).join('')}<p class="note">${S.sessions} sessions (a new one starts after a 45-min break).</p></div>
-      <div class="card"><div class="kicker">Tilt check</div>
-        <div class="reply"><span>After a win</span><span class="muted">${S.tilt.afterWin.n}</span>${wdl(S.tilt.afterWin)}${scoreTxt(S.tilt.afterWin)}</div>
-        <div class="reply"><span>After a loss</span><span class="muted">${S.tilt.afterLoss.n}</span>${wdl(S.tilt.afterLoss)}${scoreTxt(S.tilt.afterLoss)}</div>
-        <div class="reply"><span>After 2 losses</span><span class="muted">${S.tilt.after2Loss.n}</span>${wdl(S.tilt.after2Loss)}${scoreTxt(S.tilt.after2Loss)}</div></div>
-    </div>`);
-
-  // time
-  const T = S.time;
-  const curve = (arr) => arr.map((v, i) => (v == null ? null : { x: i + 1, y: Math.round(v * 10) / 10, label: `move ${i + 1}: ${v.toFixed(1)}s` })).filter(Boolean);
-  const time = sec('time', 'Time management', `${T.games} timed games.`, `
-    <div class="stats-row">
-      ${stat(`${T.perMove.opening?.toFixed(1) ?? '—'}s`, 'per move, moves 1–10')}
-      ${stat(`${T.perMove.middlegame?.toFixed(1) ?? '—'}s`, 'per move, 11–25')}
-      ${stat(`${T.perMove.endgame?.toFixed(1) ?? '—'}s`, 'per move, 26+')}
-      ${stat(`${r0(T.lowClock)}%`, 'games under 10% clock', `<small>score ${r0(T.lowClockScore)}% vs ${r0(T.okClockScore)}%</small>`)}
-      ${stat(T.timeouts, 'losses on time', `<small>${T.timeoutWinsForOpp} wins on time</small>`)}
-    </div>
-    <div class="card"><div class="kicker">Seconds per move, you vs your opponents</div>
-      ${lineChart([{ name: 'You', color: '#25a898', points: curve(T.curve) }, { name: 'Opponents', color: '#8b74e8', points: curve(T.oppCurve) }], { h: 170, xFmt: (v) => `move ${Math.round(v)}`, yFmt: (v) => `${v}s` })}
-      ${T.longestThink ? `<p class="note">Longest think: ${Math.round(T.longestThink.s)}s on move ${T.longestThink.move} (${esc(T.longestThink.san)}) — <a href="${esc(T.longestThink.url)}" target="_blank" rel="noopener">game ↗</a></p>` : ''}
-    </div>`);
-
-  // habits
-  const H = S.habits;
-  const habits = sec('habits', 'Habits', '', `<div class="grid3">
-    <div class="card"><div class="kicker">Castling</div>
-      <div class="big-num">${r0(H.castleRate)}%<small> of games · avg move ${H.castleMove?.toFixed(1) ?? '—'} · ${r0(H.kingside)}% kingside</small></div>
-      <div class="reply"><span>Castled</span><span class="muted">${H.castled.n}</span>${wdl(H.castled)}${scoreTxt(H.castled)}</div>
-      <div class="reply"><span>Never castled</span><span class="muted">${H.notCastled.n}</span>${wdl(H.notCastled)}${scoreTxt(H.notCastled)}</div>
-      <div class="reply"><span>By move 10</span><span class="muted">${H.earlyCastle.n}</span>${wdl(H.earlyCastle)}${scoreTxt(H.earlyCastle)}</div></div>
-    <div class="card"><div class="kicker">Early queen (moves 1–5)</div>
-      <div class="reply"><span>Queen out early</span><span class="muted">${H.queenEarly.n}</span>${wdl(H.queenEarly)}${scoreTxt(H.queenEarly)}</div>
-      <div class="reply"><span>Pieces first</span><span class="muted">${H.queenLate.n}</span>${wdl(H.queenLate)}${scoreTxt(H.queenLate)}</div>
-      <p class="note">Average game: ${r0(H.avgMoves)} moves · ${H.quickLosses} losses in ≤ 20 moves.</p></div>
-    <div class="card"><div class="kicker">Accuracy</div>
-      <div class="big-num">${S.accuracy.n ? `${r0(S.accuracy.avg)}%` : '—'}<small> average · median ${r0(S.accuracy.median)}%</small></div>
-      <div class="reply"><span>In wins</span><b>${r0(S.accuracy.inWins)}%</b></div>
-      <div class="reply"><span>In losses</span><b>${r0(S.accuracy.inLosses)}%</b></div>
-      <div class="reply"><span>vs opponent</span><b>${S.accuracy.vsOpp == null ? '—' : `${S.accuracy.vsOpp > 0 ? '+' : ''}${S.accuracy.vsOpp.toFixed(1)}`}</b></div>
-      <p class="note">From chess.com reviews + games reviewed here.</p></div>
-  </div>
-  ${S.accuracy.trend.length >= 5 ? `<div class="card"><div class="kicker">Accuracy over time</div>${lineChart([{ name: 'Accuracy', color: '#25a898', points: S.accuracy.trend.map((p) => ({ x: p.t, y: Math.round(p.a) })) }], { h: 150, yFmt: (v) => `${v}%` })}</div>` : ''}`);
-
-  // engine
-  const E = S.engine;
-  const engine = sec('engine', 'Move quality (engine)', E ? `From ${E.games} games reviewed with Stockfish here.` : 'Review games (or deep-scan) to unlock blunder rates, accuracy by phase and missed tactics.', `
-    <div class="card scan">
-      <div><b>Deep scan</b><p class="muted">Stockfish reviews your recent games in the background (depth 10, ~10s each) and adds them to these stats.</p></div>
-      ${scan ? `<div class="scan-prog"><div class="progress"><i style="width:${(scan.done / scan.total) * 100}%"></i></div><small>${scan.done} / ${scan.total} games${scan.current ? ` · vs ${esc(scan.current)}` : ''}</small><button class="btn small" id="scanStop">Stop</button></div>`
-        : `<div class="acts"><button class="btn small primary" data-scan="10">Scan last 10</button><button class="btn small" data-scan="25">Scan last 25</button><button class="btn small" data-scan="50">50</button></div>`}
-    </div>
-    ${E ? `<div class="stats-row">
-      ${stat(E.perGame.blunder.toFixed(1), 'blunders / game')}
-      ${stat(E.perGame.mistake.toFixed(1), 'mistakes / game')}
-      ${stat(E.perGame.inaccuracy.toFixed(1), 'inaccuracies / game')}
-      ${stat(E.missedWins, 'missed chances')}
-      ${stat(E.perGame.brilliant + E.perGame.great, 'brilliant + great')}
-    </div>
-    <div class="grid2">
-      <div class="card"><div class="kicker">Accuracy by phase</div>${Object.entries(E.phases).map(([k, v]) => `<div class="phase-bar"><span>${k}</span><span class="pb"><i style="width:${v ?? 0}%"></i></span><b>${r0(v)}%</b></div>`).join('')}</div>
-      <div class="card"><div class="kicker">Where your errors happen</div>${Object.entries(E.errPhase).map(([k, v]) => `<div class="phase-bar"><span>${k}</span><span class="pb"><i class="err" style="width:${(v / Math.max(1, ...Object.values(E.errPhase))) * 100}%"></i></span><b>${v}</b></div>`).join('')}
-        <p class="note">${E.hung} hung pieces · ${E.allowedMate} allowed mates · ${E.missedMate} missed mates.</p></div>
-    </div>` : ''}`);
-
-  void coursesById;
-  return `${filters}${overview}${plan}${rating}${openings}${results}${when}${time}${habits}${engine}`;
+function phaseBars(phases) {
+  return `<div class="phase-bars">${['opening', 'middlegame', 'endgame'].map((ph) => {
+    const a = phases?.[ph];
+    if (a == null) return `<div class="pb"><span class="pl">${ph[0].toUpperCase() + ph.slice(1)}</span><span class="track"></span><span class="pv muted">—</span></div>`;
+    const [, label, color] = gradeOf(a);
+    return `<div class="pb"><span class="pl">${ph[0].toUpperCase() + ph.slice(1)}</span><span class="track"><i style="width:${a}%;background:${color}"></i></span><span class="pv"><b style="color:${color}">${label}</b> ${r0(a)}%</span></div>`;
+  }).join('')}</div>`;
 }
 
-// ---------- Wrapped ----------
-export function wrappedSlides(S, { profile, periodLabel }) {
-  if (!S.n) return [];
-  const O = S.overall;
-  const name = profile?.name?.split(' ')[0] || profile?.username || 'you';
-  const topOpening = S.openings[0];
-  const favWhite = S.openings.filter((o) => o.color === 'w' && o.n >= 3).sort((a, b) => b.score - a.score)[0];
-  const favBlack = S.openings.filter((o) => o.color === 'b' && o.n >= 3).sort((a, b) => b.score - a.score)[0];
-  const blk = [...S.byBlock].sort((a, b) => b.n - a.n)[0];
-  const bestBlk = S.byBlock.filter((b) => b.n >= 5).sort((a, b) => b.score - a.score)[0];
-  const persona = (() => {
-    const h = S.habits;
-    if (S.time.perMove.middlegame < 4) return ['The Speed Demon', 'You move fast and trust your gut.'];
-    if (h.mates / Math.max(1, O.w) > 0.45) return ['The Executioner', `${h.mates} of your ${O.w} wins ended in checkmate. You finish the job.`];
-    if (S.byLength[3].score >= 60) return ['The Grinder', `In games that go past move 50 you score ${r0(S.byLength[3].score)}%. Long games are your home.`];
-    if (h.queenEarly.n / S.n > 0.25) return ['The Gunslinger', 'Queen out early, attack first, ask questions later.'];
-    return ['The Fighter', 'Draws are rare for you — every game is a battle.'];
-  })();
-  const rs = Object.entries(S.ratingSummary).sort((a, b) => b[1].games - a[1].games)[0];
-  const slides = [
-    { bg: 'a', html: `<div class="w-k">${esc(periodLabel)}</div><h1>${esc(name)}'s<br/><em>chess, wrapped.</em></h1><p>Tap to start.</p>` },
-    { bg: 'b', html: `<div class="w-k">You played</div><div class="w-big">${S.n}</div><p>games — that's <b>${S.hours.toFixed(0)} hours</b> at the board across ${S.sessions} sessions.</p>` },
-    { bg: 'c', html: `<div class="w-k">Your record</div><div class="w-trio"><span class="w">${O.w}<small>wins</small></span><span class="d">${O.d}<small>draws</small></span><span class="l">${O.l}<small>losses</small></span></div><p>A <b>${r0(scorePct(O))}%</b> score. Longest win streak: <b>${S.streaks.longestWin}</b>.</p>` },
-    rs ? { bg: 'd', html: `<div class="w-k">${rs[0]} rating</div><div class="w-big">${rs[1].start} → ${rs[1].now}</div><p>${rs[1].now >= rs[1].start ? `Up <b>${rs[1].now - rs[1].start}</b>` : `Down <b>${rs[1].start - rs[1].now}</b>`} · peak <b>${rs[1].peak}</b>.</p>` } : null,
-    topOpening ? { bg: 'e', html: `<div class="w-k">Your most-played opening</div><div class="w-mid">${esc(topOpening.family)}</div><p>${topOpening.n} games as ${topOpening.color === 'w' ? 'White' : 'Black'} · ${r0(topOpening.score)}% score.</p>${favWhite ? `<p>Best as White: <b>${esc(favWhite.family)}</b> (${r0(favWhite.score)}%)</p>` : ''}${favBlack ? `<p>Best as Black: <b>${esc(favBlack.family)}</b> (${r0(favBlack.score)}%)</p>` : ''}` } : null,
-    { bg: 'f', html: `<div class="w-k">You are</div><div class="w-mid">${persona[0]}</div><p>${persona[1]}</p>` },
-    S.bestWin ? { bg: 'b', html: `<div class="w-k">Biggest scalp</div><div class="w-mid">${esc(S.bestWin.name)}</div><p>Rated <b>${S.bestWin.rating}</b>. Beaten by ${HOW[S.bestWin.how] || S.bestWin.how} in ${S.bestWin.moves} moves.</p>` } : null,
-    { bg: 'c', html: `<div class="w-k">Your chess hours</div><div class="w-mid">${blk.label} player</div><p>Most of your games are in the ${blk.label.toLowerCase()} — but you play best in the <b>${bestBlk?.label.toLowerCase() || blk.label.toLowerCase()}</b> (${r0(bestBlk?.score)}%).</p>` },
-    S.nemesis ? { bg: 'd', html: `<div class="w-k">Your nemesis</div><div class="w-mid">${esc(S.nemesis.name)}</div><p>${S.nemesis.n} games · ${S.nemesis.w}W ${S.nemesis.d}D ${S.nemesis.l}L.</p>` } : null,
-    S.accuracy.n ? { bg: 'e', html: `<div class="w-k">Average accuracy</div><div class="w-big">${r0(S.accuracy.avg)}%</div><p>${r0(S.accuracy.inWins)}% in wins, ${r0(S.accuracy.inLosses)}% in losses.</p>` } : null,
-    { bg: 'f', html: `<div class="w-k">Clock</div><div class="w-big">${S.time.timeouts}</div><p>losses on time. You spend <b>${S.time.perMove.middlegame?.toFixed(1)}s</b> a move in the middlegame${S.time.longestThink ? `, and once thought for <b>${Math.round(S.time.longestThink.s)}s</b> about ${esc(S.time.longestThink.san)}` : ''}.</p>` },
-    { bg: 'a', html: `<div class="w-k">To get better</div><div class="w-mid">Your next steps</div><div class="w-list" data-tips></div><a class="btn primary" href="#/insights">See full insights →</a>` },
-  ].filter(Boolean);
-  return slides;
+// ---------- shared window controls ----------
+export function controlsHTML({ period, tc, from, to }, { periods, tcs }) {
+  const P = { '7d': '7 days', '30d': '30 days', '30g': 'Last 30 games', since: 'Since last month', custom: 'Custom' };
+  return `<div class="win-ctl">
+    <div class="seg">${periods.map((k) => `<button data-period="${k}" class="${period === k ? 'on' : ''}">${P[k]}</button>`).join('')}</div>
+    ${period === 'custom' ? `<span class="dates"><input type="date" id="dFrom" value="${esc(from || '')}" aria-label="From"/><span>to</span><input type="date" id="dTo" value="${esc(to || '')}" aria-label="To"/></span>` : ''}
+    <div class="seg tcs">${['all', ...tcs].map((k) => `<button data-tc="${k}" class="${tc === k ? 'on' : ''}">${k === 'all' ? 'All' : k[0].toUpperCase() + k.slice(1)}</button>`).join('')}</div>
+  </div>`;
+}
+
+// ---------- Insights ----------
+export function insightsHTML(S, { unscanned = 0, scan = null }) {
+  if (!S.n) return '<div class="empty">No games in this window. Try a longer one.</div>';
+  const o = S.overall;
+  const ratings = Object.entries(S.ratingSummary || {}).sort((a, b) => b[1].games - a[1].games);
+  const ratingKpis = ratings.slice(0, 2).map(([k, r]) => kpi(`${r.now}<small class="${r.now - r.start >= 0 ? 'up' : 'down'}">${signed(r.now - r.start)}</small>`, `${k} rating`)).join('');
+  const kpis = `<div class="kpis">
+    ${kpi(S.n, plural(S.n, 'game').replace(/^\d+ /, ''))}
+    ${kpi(`${r0(scorePct(o))}%`, `score · ${o.w}W ${o.d}D ${o.l}L`)}
+    ${ratingKpis}
+    ${kpi(S.accuracy?.avg != null ? `${S.accuracy.avg.toFixed(1)}%` : '—', `avg accuracy${S.accuracy?.n ? ` · ${S.accuracy.n} games` : ''}`)}
+  </div>`;
+
+  // one time control per chart: mixing 1000 rapid with 550 bullet flattens both lines
+  const main = ratings[0];
+  const series = main ? [{ name: main[0], color: TC_COLORS[main[0]] || '#8a8f98', points: S.rating[main[0]].map((p) => ({ x: p.t, y: p.r })) }] : [];
+  const ratingCard = card(main ? `${main[0][0].toUpperCase() + main[0].slice(1)} rating` : 'Rating', lineChart(series, { w: 1100, h: 200, xFmt: (t) => new Date(t).toLocaleDateString('en', { day: 'numeric', month: 'short' }) }),
+    main ? `start ${main[1].start} · now ${main[1].now} · peak ${main[1].peak}${ratings.length > 1 ? ' · pick a time control above for the others' : ''}` : '');
+
+  const scanCta = scan ? `<div class="scanning"><span>Analysing ${scan.done + 1} of ${scan.total}…</span><span class="mini-prog"><i style="width:${(scan.done / scan.total) * 100}%"></i></span><button class="btn small ghost" id="scanStop">Stop</button></div>`
+    : unscanned ? `<button class="btn small" data-scan="${unscanned}">Analyse ${plural(unscanned, 'game')} with Stockfish</button><small class="muted">Runs in your browser · about ${Math.max(1, Math.round(unscanned * 12 / 60))} min</small>` : '';
+  const E = S.engine;
+  const quality = E ? `<div class="mq">
+      <div><b style="color:#1baca6">${E.perGame.brilliant}</b><span>brilliant</span></div>
+      <div><b style="color:#5c8bb0">${E.perGame.great}</b><span>great</span></div>
+      <div><b>${E.perGame.best.toFixed(1)}</b><span>best / game</span></div>
+      <div><b style="color:#f0c13a">${E.perGame.inaccuracy.toFixed(1)}</b><span>inaccuracies / game</span></div>
+      <div><b style="color:#f59a3c">${E.perGame.mistake.toFixed(1)}</b><span>mistakes / game</span></div>
+      <div><b style="color:#e02f22">${(E.perGame.blunder + E.perGame.miss).toFixed(1)}</b><span>blunders + misses / game</span></div>
+    </div>` : '';
+  const accCard = card('Accuracy by phase', `${phaseBars(E?.phases)}
+    <div class="irow-mini"><span>In wins <b>${S.accuracy?.inWins != null ? r0(S.accuracy.inWins) + '%' : '—'}</b></span><span>In losses <b>${S.accuracy?.inLosses != null ? r0(S.accuracy.inLosses) + '%' : '—'}</b></span>${E?.leftBook ? `<span>Leave book at move <b>${r0(E.leftBook)}</b></span>` : ''}</div>
+    ${quality}
+    ${scanCta ? `<div class="cta-row">${scanCta}</div>` : ''}`, E ? `${E.games} analysed games` : 'Analyse games to unlock');
+
+  const opTable = (color) => {
+    const list = (S.openings || []).filter((x) => x.color === color).slice(0, 6);
+    if (!list.length) return '<div class="muted">No games.</div>';
+    return `<div class="otable"><div class="orow oh"><span>Opening</span><span>Games</span><span></span><span>Score</span><span>Acc</span></div>${list.map((x) => `<div class="orow"><span class="on" title="${esc(x.top.map((t) => t.name).join(' · '))}">${esc(x.family)}<small>${esc(x.top[0]?.name !== x.family ? x.top[0]?.name || '' : '')}</small></span><span>${x.n}</span>${wdl(x)}${scoreTxt(x)}<span class="muted">${x.acc != null ? r0(x.acc) + '%' : '—'}</span></div>`).join('')}</div>`;
+  };
+  const openings = `<div class="grid2">${card('Openings as White', opTable('w'))}${card('Openings as Black', opTable('b'))}</div>`;
+
+  const results = card('Results', `
+    <div class="isub">By colour</div>${row('White', S.byColor.w)}${row('Black', S.byColor.b)}
+    <div class="isub">By opponent</div>${S.byOpp.map((b) => row(b.label, b)).join('')}
+    <div class="isub">After a game</div>${row('After a win', S.tilt.afterWin)}${row('After a loss', S.tilt.afterLoss)}${row('After 2 losses', S.tilt.after2Loss)}`);
+  const when = card('When and how long', `
+    <div class="isub">Time of day</div>${S.byBlock.map((b) => row(b.label, b)).join('')}
+    <div class="isub">Game length</div>${S.byLength.map((b) => row(b.label, b)).join('')}
+    <div class="isub">In a session</div>${S.byGameInSession.map((b) => row(b.label, b)).join('')}`);
+
+  const T = S.time;
+  const timeCard = card('Clock', T.games ? `<div class="mq three">
+      <div><b>${secs(T.perMove.opening)}</b><span>per move · opening</span></div>
+      <div><b>${secs(T.perMove.middlegame)}</b><span>per move · middlegame</span></div>
+      <div><b>${secs(T.perMove.endgame)}</b><span>per move · endgame</span></div>
+    </div>
+    <div class="irow-mini"><span>Low on time in <b>${r0(T.lowClock)}%</b> of games</span><span>Score when low <b>${r0(T.lowClockScore)}%</b> vs <b>${r0(T.okClockScore)}%</b></span><span>Lost on time <b>${T.timeouts}</b></span></div>` : '<div class="muted">No timed games.</div>');
+
+  const HOWW = { checkmated: 'Checkmate', resigned: 'Resignation', timeout: 'Time', abandoned: 'Abandoned', agreed: 'Agreed', repetition: 'Repetition', stalemate: 'Stalemate', insufficient: 'Insufficient', timevsinsufficient: 'Time vs insufficient', '50move': '50-move' };
+  const endList = (obj) => Object.entries(obj).sort((a, b) => b[1] - a[1]).map(([k, n]) => `<span class="endc">${HOWW[k] || k} <b>${n}</b></span>`).join('') || '<span class="muted">—</span>';
+  const ends = card('How games end', `<div class="isub">Wins</div><div class="ends">${endList(S.ends.win)}</div><div class="isub">Losses</div><div class="ends">${endList(S.ends.loss)}</div>`);
+
+  return `${kpis}${ratingCard}${accCard}${openings}<div class="grid2">${results}${when}</div><div class="grid2">${timeCard}${ends}</div>`;
+}
+
+// ---------- Mistakes ----------
+function example(e) {
+  const c = new Chess(e.fen);
+  let played = null, best = null;
+  try { played = new Chess(e.fen).move(e.san); } catch { /* ignore */ }
+  try { if (e.best) best = new Chess(e.fen).move(e.best); } catch { /* ignore */ }
+  const arrows = [];
+  if (played) arrows.push({ from: played.from, to: played.to, color: '#e0402f', w: 0.15 });
+  if (best) arrows.push({ from: best.from, to: best.to, color: '#3fa34d', w: 0.15 });
+  const f = e.f;
+  const day = f.end.toLocaleDateString('en', { day: 'numeric', month: 'short' });
+  return `<button class="ex" data-ex="${esc(f.url)}" data-ply="${e.i}" title="Open this moment in the review">
+    <div class="exb">${boardHTML(c, { flipped: f.color === 'b', mini: true, arrows })}</div>
+    <div class="ext"><span class="exm"><b class="bad">${e.n}${f.color === 'w' ? '.' : '…'} ${esc(e.san)}</b>${e.best ? ` <span class="good">${esc(e.best)}</span>` : ''}</span><small>vs ${esc(f.opp.username)} · ${day}${e.tt ? ' · low clock' : ''}</small></div>
+  </button>`;
+}
+
+export function mistakesHTML(M, { scan = null, label = '' }) {
+  const cov = M.total ? `<div class="coverage"><div><b>${M.analysed}</b> of ${M.total} games analysed <span class="muted">· ${esc(label)}</span></div>
+    ${scan ? `<div class="scanning"><span>Analysing ${scan.done + 1} of ${scan.total}${scan.current ? ` · vs ${esc(scan.current)}` : ''}</span><span class="mini-prog"><i style="width:${(scan.done / scan.total) * 100}%"></i></span><button class="btn small ghost" id="scanStop">Stop</button></div>`
+      : M.todo.length ? `<div class="cta-row"><button class="btn small primary" data-mscan>Analyse ${plural(M.todo.length, 'game')}</button><small class="muted">Stockfish in your browser · ~${Math.max(1, Math.round(M.todo.length * 12 / 60))} min · results fill in as it goes</small></div>` : ''}
+  </div>` : '';
+  if (!M.total) return '<div class="empty">No games in this window yet.</div>';
+  if (!M.analysed) return `${cov}<div class="empty">Analyse your recent games to find the mistakes you keep repeating.</div>`;
+
+  const t = M.trend;
+  const trend = t ? (t.newer < t.older - 0.05 ? `<small class="up">▼ ${(t.older - t.newer).toFixed(1)} vs your older games</small>` : t.newer > t.older + 0.05 ? `<small class="down">▲ ${(t.newer - t.older).toFixed(1)} vs your older games</small>` : '<small class="muted">steady</small>') : '';
+  const kpis = `<div class="kpis">
+    ${kpi((M.perGame.blunder + M.perGame.miss).toFixed(1) + trend, 'blunders + misses / game')}
+    ${kpi(M.perGame.mistake.toFixed(1), 'mistakes / game')}
+    ${kpi(M.perGame.inaccuracy.toFixed(1), 'inaccuracies / game')}
+    ${kpi(M.accuracy != null ? M.accuracy.toFixed(1) + '%' : '—', 'avg accuracy')}
+  </div>`;
+
+  const max = M.patterns[0]?.n || 1;
+  const patterns = M.patterns.map((p, k) => `<article class="pattern">
+    <div class="pt-head"><span class="pt-rank">${k + 1}</span><div class="pt-t"><h3>${esc(p.title)}</h3><span class="pt-bar"><i style="width:${(p.n / max) * 100}%"></i></span></div><div class="pt-n"><b>${p.n}</b><small>${plural(p.games, 'game')}</small></div></div>
+    <p class="pt-fix">${esc(p.fix)}</p>
+    <div class="exs">${p.examples.map(example).join('')}</div>
+  </article>`).join('');
+
+  const tot = Math.max(1, M.errors);
+  const where = card('Where they happen', `${['opening', 'middlegame', 'endgame'].map((ph) => `<div class="pb"><span class="pl">${ph[0].toUpperCase() + ph.slice(1)}</span><span class="track"><i style="width:${(M.phase[ph] / tot) * 100}%;background:#d9503c"></i></span><span class="pv">${r0((M.phase[ph] / tot) * 100)}% <span class="muted">· ${M.phaseAcc[ph] != null ? r0(M.phaseAcc[ph]) + '% acc' : '—'}</span></span></div>`).join('')}
+    <div class="irow-mini"><span>Made with low clock <b>${r0((M.timeTrouble / tot) * 100)}%</b></span><span>Total errors <b>${M.errors}</b></span></div>`);
+  const pieces = card('Pieces involved', `<div class="ends">${M.pieces.map((x) => `<span class="endc">${x.piece} <b>${x.n}</b></span>`).join('')}</div>`, 'which piece you moved when it went wrong');
+  const ops = M.openings.length ? card('Openings that cost you', `<div class="otable o3"><div class="orow oh"><span>Opening</span><span>Games</span><span>Errors / game</span><span>Before move 12</span></div>${M.openings.map((o) => `<div class="orow"><span class="on">${esc(o.family)}<small>as ${o.color === 'w' ? 'White' : 'Black'}</small></span><span>${o.games}</span><span><b>${o.perGame.toFixed(1)}</b></span><span>${o.early}</span></div>`).join('')}</div>`) : '';
+
+  return `${cov}${kpis}<div class="isub big">Patterns you repeat</div><div class="patterns">${patterns}</div><div class="grid2">${where}${pieces}</div>${ops}`;
 }
 
 // shared hover tooltip for [data-tip] and line charts

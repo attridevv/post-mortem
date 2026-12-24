@@ -15,7 +15,7 @@ for (const [name, vp] of [['desktop', { width: 1440, height: 900 }], ['mobile', 
   page.on('console', (m) => m.type() === 'error' && errors.push(`${name}: ${m.text()}`));
   page.on('pageerror', (e) => errors.push(`${name}: ${e.message}`));
   await page.addInitScript(() => { localStorage.setItem('pm-depth', '"quick"'); localStorage.setItem('pm-user', '"attridev"'); });
-  await page.goto(base);
+  await page.goto(base + '#/analysis');
   await page.waitForSelector('.game:not(.skel)', { timeout: 60000 });
   await page.waitForTimeout(500);
   await page.screenshot({ path: `${out}/${name}-home.png` });
@@ -26,8 +26,12 @@ for (const [name, vp] of [['desktop', { width: 1440, height: 900 }], ['mobile', 
   check(name, (await page.$$('.tview .tm[data-id]')).length > 10, `move list has ${(await page.$$('.tview .tm[data-id]')).length} moves`);
   console.log('  ceval:', flat(await page.innerText('#ceval')), '| lines:', (await page.$$('.pv-line[data-line]')).length);
 
-  // jump to my first blunder/mistake via the computer-analysis panel
-  const adv = await page.$('.adv[data-jump=blunder]:not(.zero), .adv[data-jump=mistake]:not(.zero), .adv[data-jump=inaccuracy]:not(.zero)');
+  // report panel: every class row present, phase grades shown, no "why" text anywhere
+  check(name, (await page.$$('.rp-row')).length === 10, `report rows ${(await page.$$('.rp-row')).length}`);
+  check(name, (await page.$$('.ph-row')).length === 3, 'phase grades shown');
+  check(name, !(await page.$('.pv-why, .whybox')), 'no why-explanations');
+  // jump to the first blunder/mistake via the report panel
+  const adv = await page.$('.rp-row[data-jump=blunder]:not(.zero), .rp-row[data-jump=mistake]:not(.zero), .rp-row[data-jump=inaccuracy]:not(.zero)');
   if (adv) await adv.click(); else await page.keyboard.press('ArrowRight');
   await page.waitForTimeout(1800);
   await page.screenshot({ path: `${out}/${name}-error.png`, fullPage: name === 'mobile' });

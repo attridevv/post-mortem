@@ -1,4 +1,4 @@
-// Board + arrows renderer shared by the review and the opening course.
+// Board + arrows renderer shared by the review and the mistake examples.
 import { CLASSES } from './review.js';
 
 const badge = (cls, extra = '') => `<span class="badge ${extra}" style="--c:${CLASSES[cls].color}" title="${CLASSES[cls].label}">${CLASSES[cls].glyph}</span>`;

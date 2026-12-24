@@ -4,9 +4,9 @@ import { play, playMove, isMuted, toggleMute, say, speakText, isNarrating, toggl
 import { createAnalysis } from './analysis.js';
 import { reviewGame, buildReview, parseGame, CLASSES } from './review.js';
 import { USER, setUser, clearUser, LS, loadAllGames, pullLatest, cachedGames, loadProfile, cachedProfile, side as gameSide, openingName } from './games.js';
-import { facts, filterFacts, computeStats, tips as makeTips, summarizeReview } from './stats.js';
-import { insightsHTML, wrappedSlides, wireCharts } from './insights.js';
-import { renderCourse } from './course.js';
+import { facts, filterFacts, periodLabel, computeStats, summarizeReview, scorePct } from './stats.js';
+import { controlsHTML, insightsHTML, mistakesHTML, wireCharts } from './insights.js';
+import { aggregate, SUMMARY_VERSION } from './patterns.js';
 import { boardHTML } from './board.js';
 
 const $app = document.getElementById('app');
@@ -21,6 +21,7 @@ const THEMES = {
   night: { light: '#9aa3b2', dark: '#4b5466', label: 'Night' },
 };
 const POLL_MS = 30000;
+const LIST_VIEWS = ['home', 'games', 'insights', 'mistakes'];
 
 const state = {
   view: 'games',
@@ -30,9 +31,10 @@ const state = {
   profile: cachedProfile(),
   games: cachedGames(), loading: false, error: '', filter: 'all', shown: 30,
   lastPull: null, pulling: false, newGames: [],
-  ins: { period: LS.get('pm-period', 'year'), tc: 'all' }, scan: null,
+  ins: { period: LS.get('pm-ins-period', '7d'), tc: 'all', from: '', to: '' },
+  mis: { period: LS.get('pm-mis-period', 'since'), tc: 'all', from: '', to: '' },
+  tcTab: null, scan: null,
   review: null, game: null, analysis: null, abort: null,
-  wrappedIdx: 0,
 };
 
 let engine = null;
@@ -60,7 +62,7 @@ async function initialLoad() {
     state.profile = p; state.games = games; state.lastPull = Date.now(); invalidateStats();
   } catch (e) { state.error = e.message; }
   state.loading = false; state.ready = true;
-  if (['games', 'insights', 'wrapped', 'course'].includes(state.view)) render();
+  if (LIST_VIEWS.includes(state.view)) render();
 }
 
 async function pull({ manual = false } = {}) {
@@ -78,8 +80,8 @@ async function pull({ manual = false } = {}) {
       invalidateStats();
       state.newGames = fresh.map((g) => g.url);
       toast(fresh.length === 1 ? newGameText(fresh[0]) : `${fresh.length} new games pulled.`, fresh.length === 1 ? fresh[0] : null);
-      if (manual || ['games', 'insights'].includes(state.view)) render();
-      loadProfile(true).then((p) => { state.profile = p; if (state.view === 'games') render(); }).catch(() => {});
+      if (manual || LIST_VIEWS.includes(state.view)) render();
+      loadProfile(true).then((p) => { state.profile = p; if (state.view === 'home') render(); }).catch(() => {});
     } else if (manual) toast('You’re up to date.');
   } catch (e) { if (manual) toast(e.message); }
   state.pulling = false; paintPull();
@@ -160,7 +162,7 @@ async function startReview(pgn, meta = {}) {
   const id = gameId(pgn, meta.url);
   state.game = { pgn, meta, id, depth };
   const b = await getBook();
-  const cached = LS.get(cacheKey(id, depth), null);
+  const cached = meta.evals || LS.get(cacheKey(id, depth), null);
   if (cached) return openReview(buildReview(game, cached, b));
 
   if (location.hash !== '#/review') history.pushState(null, '', '#/review');
@@ -208,6 +210,7 @@ function openReview(review) {
   saveSummary(state.game.meta.url, review);
   if (location.hash !== '#/review') history.pushState(null, '', '#/review');
   render();
+  if (state.game.meta.ply != null) state.analysis.gotoMain(state.game.meta.ply + 1);
   state.analysis.start();
   window.scrollTo({ top: 0 });
   const me = isMine(review.headers.White) ? review.white : isMine(review.headers.Black) ? review.black : null;
@@ -215,10 +218,10 @@ function openReview(review) {
 }
 
 // ---------- deep scan: background engine reviews for stats ----------
-async function startScan(n) {
-  const sum = summaries();
-  const todo = [...state.games].reverse().filter((g) => !sum[g.url]).slice(0, n);
-  if (!todo.length) { toast('Your recent games are already scanned.'); return; }
+const hasV2 = (url) => (summaries()[url]?.v || 0) >= SUMMARY_VERSION;
+async function startScan(list) {
+  const todo = list.filter((g) => !hasV2(g.url));
+  if (!todo.length) { toast('Those games are already analysed.'); return; }
   const b = await getBook();
   const ctrl = new AbortController();
   state.scan = { total: todo.length, done: 0, ctrl, current: null };
@@ -231,31 +234,31 @@ async function startScan(n) {
       const color = gameSide(g).color;
       const all = summaries(); all[g.url] = summarizeReview(review, color); LS.set('pm-sum', all);
     } catch (e) { if (e.name === 'AbortError') break; }
-    state.scan.done++; paintScan();
+    state.scan.done++; invalidateStats();
+    if (['insights', 'mistakes'].includes(state.view)) render(); else paintScan();
   }
   state.scan = null; invalidateStats();
-  if (state.view === 'insights') render();
-  toast('Deep scan finished — engine stats updated.');
+  if (['insights', 'mistakes'].includes(state.view)) render();
+  if (!ctrl.signal.aborted) toast('Analysis finished.');
 }
 function stopScan() { state.scan?.ctrl.abort(); engine?.stop(); state.scan = null; invalidateStats(); }
 function paintScan() {
-  const s = state.scan, el = document.querySelector('.scan-prog');
+  const s = state.scan, el = document.querySelector('.scanning');
   if (!s || !el) return;
   el.querySelector('i').style.width = `${(s.done / s.total) * 100}%`;
-  el.querySelector('small').textContent = `${s.done} / ${s.total} games${s.current ? ` · vs ${s.current}` : ''}`;
+  el.querySelector('span').textContent = `Analysing ${Math.min(s.done + 1, s.total)} of ${s.total}${s.current ? ` · vs ${s.current}` : ''}`;
 }
 
 // ======================= routing =======================
-const ROUTES = { '': 'games', '#/': 'games', '#/insights': 'insights', '#/wrapped': 'wrapped', '#/course': 'course', '#/review': 'review' };
+const ROUTES = { '': 'home', '#/': 'home', '#/analysis': 'games', '#/insights': 'insights', '#/mistakes': 'mistakes', '#/review': 'review' };
 function navigate(hash) { if (location.hash !== hash) location.hash = hash; else route(); }
 function route() {
   const base = location.hash.split('?')[0];
-  let v = ROUTES[base] ?? (base.startsWith('#/course') ? 'course' : 'games');
-  if (v === 'review' && !state.review && state.view !== 'progress') v = 'games';
+  let v = ROUTES[base] ?? 'home';
+  if (v === 'review' && !state.review && state.view !== 'progress') v = 'home';
   if (v !== 'review' && state.abort) { state.abort.abort(); engine?.stop(); }
   if (v !== 'review') { state.analysis?.pause(); stopSpeaking(); }
   else if (state.view !== 'review' && state.analysis) setTimeout(() => state.analysis?.start(), 0);
-  if (v === 'wrapped') state.wrappedIdx = 0;
   state.view = v;
   render();
   window.scrollTo({ top: 0 });
@@ -266,13 +269,13 @@ function goHome() { navigate('#/'); }
 // ======================= rendering =======================
 function render() {
   document.body.dataset.view = state.view;
-  document.querySelectorAll('[data-nav-tab]').forEach((a) => a.classList.toggle('on', a.dataset.navTab === state.view || (state.view === 'progress' && a.dataset.navTab === 'review')));
-  if (!USER && ['games', 'insights', 'wrapped', 'course'].includes(state.view)) renderPick();
+  document.querySelectorAll('[data-nav-tab]').forEach((a) => a.classList.toggle('on', a.dataset.navTab === state.view || ((state.view === 'progress' || state.view === 'review') && a.dataset.navTab === 'games')));
+  if (!USER && LIST_VIEWS.includes(state.view)) renderPick();
+  else if (state.view === 'home') renderHub();
   else if (state.view === 'games') renderHome();
+  else if (state.view === 'mistakes') renderMistakes();
   else if (state.view === 'progress') renderProgress();
   else if (state.view === 'insights') renderInsights();
-  else if (state.view === 'wrapped') renderWrapped();
-  else if (state.view === 'course') renderCourse($app, { games: state.games, user: USER, play, say, navigate });
   else renderReview();
 }
 
@@ -292,6 +295,7 @@ function renderPick(err = '') {
         <div class="pick-err" id="pickErr" role="alert">${esc(err)}</div>
       </form>
       <p class="pick-note">Nothing to sign up for. Your games stay in this browser.</p>
+      <button class="btn sample-btn" id="sampleGo" type="button">Or see a sample review: Kasparov's Immortal, 1999 →</button>
     </section>
     <details class="paste">
       <summary>No chess.com account? Paste a PGN instead</summary>
@@ -312,7 +316,18 @@ function renderPick(err = '') {
     } catch (er) { out.textContent = er.message; btn.disabled = false; btn.textContent = 'Review my games'; }
   };
   $app.querySelector('#pgnGo').onclick = () => { const v = $app.querySelector('#pgn').value; if (v.trim()) startReview(v, {}); };
+  $app.querySelector('#sampleGo').onclick = openSample;
   setTimeout(() => $app.querySelector('#pickUser')?.focus({ preventScroll: true }), 0);
+}
+
+async function openSample() {
+  try {
+    const d = await fetch(new URL('../data/sample.json', import.meta.url)).then((r) => r.json());
+    const depth = DEPTHS[state.depthKey];
+    state.depthKey = Object.keys(DEPTHS).find((k) => DEPTHS[k] === d.depth) || state.depthKey;
+    await startReview(d.pgn, { evals: d.evals, sample: true });
+    state.depthKey = Object.keys(DEPTHS).find((k) => DEPTHS[k] === depth) || state.depthKey;
+  } catch { toast('Couldn’t load the sample game.'); }
 }
 
 function paintPlayer() {
@@ -322,7 +337,38 @@ function paintPlayer() {
   b.innerHTML = USER ? `<span>@${esc(USER)}</span><small>switch</small>` : '';
 }
 
-// ---------- home ----------
+// ---------- hub: three ways in ----------
+function renderHub() {
+  const F = getFacts();
+  const last = state.games[state.games.length - 1];
+  const wk = filterFacts(F, { period: '7d' });
+  const wkScore = wk.length ? Math.round(scorePct({ n: wk.length, w: wk.filter((f) => f.outcome === 'win').length, d: wk.filter((f) => f.outcome === 'draw').length })) : null;
+  const M = aggregate(filterFacts(F, state.mis));
+  const top = M.patterns?.[0];
+  const lastTxt = last ? (() => { const s = gameSummary(last); return `Last: ${s.outcome === 'win' ? 'won' : s.outcome === 'loss' ? 'lost' : 'drew'} vs ${esc(s.opp.username)} · ${last.time_class}`; })() : 'Your latest games';
+  $app.innerHTML = `
+    ${state.error ? `<div class="error">${esc(state.error)}</div>` : ''}
+    ${profileCard()}
+    <div class="hub">
+      <a class="hub-tile" href="#/analysis">
+        <span class="hub-k">01</span><h2>Analysis</h2>
+        <p>Your latest games by bullet, blitz and rapid. Open any one for a full move-by-move review.</p>
+        <span class="hub-stat">${state.loading ? 'Loading games…' : lastTxt}</span>
+      </a>
+      <a class="hub-tile" href="#/insights">
+        <span class="hub-k">02</span><h2>Insights</h2>
+        <p>Last 7 days, 30 days or any dates: rating, openings, phases, clock and results, the stats a subscription would charge for.</p>
+        <span class="hub-stat">${wk.length ? `This week: ${wk.length} games · ${wkScore}% score` : 'No games this week yet'}</span>
+      </a>
+      <a class="hub-tile" href="#/mistakes">
+        <span class="hub-k">03</span><h2>Mistakes</h2>
+        <p>The errors you keep repeating, the ideas you miss and the patterns behind them, from your recent games only.</p>
+        <span class="hub-stat">${top ? `Top pattern: ${esc(top.title.toLowerCase())} (${top.n}×)` : M.total ? `${M.total} recent games ready to analyse` : 'No recent games yet'}</span>
+      </a>
+    </div>`;
+}
+
+// ---------- analysis: game list ----------
 function profileCard() {
   const p = state.profile;
   if (!p) return '';
@@ -372,30 +418,22 @@ function renderHome() {
   const done = new Set(LS.get('pm-done', []));
   const sums = summaries();
   const all = [...state.games].reverse();
-  const classes = ['all', ...new Set(all.map((g) => g.time_class))];
-  const list = all.filter((g) => state.filter === 'all' || g.time_class === state.filter);
+  const order = ['bullet', 'blitz', 'rapid', 'daily'];
+  const classes = order.filter((c) => all.some((g) => g.time_class === c));
+  if (!state.tcTab || !classes.includes(state.tcTab)) state.tcTab = all[0]?.time_class || classes[0] || 'rapid';
+  const list = all.filter((g) => g.time_class === state.tcTab);
   const fresh = new Set(state.newGames);
   let lastDay = '';
 
   $app.innerHTML = `
-    <section class="hero slim">
-      <div class="eyebrow">Your game review · Stockfish 19 · always up to date</div>
-      <h1>Every game has a <em>story</em>.</h1>
-    </section>
     ${state.error ? `<div class="error">${esc(state.error)}</div>` : ''}
-    ${profileCard()}
-    <div class="quick-links">
-      <a class="ql" href="#/insights"><b>Insights</b><span>Deep stats + your improvement plan</span></a>
-      <a class="ql" href="#/wrapped"><b>Wrapped</b><span>Your chess story, slide by slide</span></a>
-      <a class="ql" href="#/course"><b>Opening course</b><span>English · Sicilian · Dutch</span></a>
-    </div>
-    <div class="games-head">
-      <h2>Your games</h2>
+    <div class="games-head page">
+      <div><div class="kicker">Analysis</div><h1>Your games</h1></div>
       <div class="nav">
         <span class="seg depth" title="Engine depth for reviews">${Object.entries(DEPTHS).map(([k, d]) => `<button type="button" data-depth="${k}" class="${state.depthKey === k ? 'on' : ''}">${k[0].toUpperCase() + k.slice(1)} ${d}</button>`).join('')}</span>
       </div>
     </div>
-    <div class="filters">${classes.map((c) => `<button class="chip ${state.filter === c ? 'on' : ''}" data-filter="${c}">${c}</button>`).join('')}</div>
+    <div class="tc-tabs">${classes.map((c) => { const n = all.filter((g) => g.time_class === c).length; const r = state.profile?.stats?.[`chess_${c}`]?.last?.rating; return `<button class="tc-tab ${state.tcTab === c ? 'on' : ''}" data-tctab="${c}"><b>${c[0].toUpperCase() + c.slice(1)}</b><span>${r ? `${r} · ` : ''}${n} games</span></button>`; }).join('')}</div>
     ${state.loading ? skeleton() : list.length ? `<div class="games">${list.slice(0, state.shown).map((g) => {
       const s = gameSummary(g);
       const dt = new Date(g.end_time * 1000);
@@ -419,7 +457,7 @@ function renderHome() {
     </details>`;
 
   $app.querySelectorAll('[data-depth]').forEach((b) => (b.onclick = () => { state.depthKey = b.dataset.depth; LS.set('pm-depth', state.depthKey); render(); }));
-  $app.querySelectorAll('[data-filter]').forEach((b) => (b.onclick = () => { state.filter = b.dataset.filter; state.shown = 30; render(); }));
+  $app.querySelectorAll('[data-tctab]').forEach((b) => (b.onclick = () => { state.tcTab = b.dataset.tctab; state.shown = 30; render(); }));
   $app.querySelector('#more')?.addEventListener('click', () => { state.shown += 40; render(); });
   $app.querySelectorAll('[data-game]').forEach((b) => (b.onclick = () => {
     const g = state.games.find((x) => x.url === b.dataset.game);
@@ -436,54 +474,45 @@ function relDay(d) {
 }
 const skeleton = () => `<div class="games">${'<div class="game skel"></div>'.repeat(5)}</div>`;
 
-// ---------- insights ----------
-const PERIOD_LABEL = { month: 'Last 30 days', '3m': 'Last 3 months', year: 'Last 12 months', all: 'All time' };
-function currentStats() {
-  const F = filterFacts(getFacts(), state.ins);
-  return computeStats(F);
+// ---------- insights + mistakes ----------
+const tcsIn = () => ['bullet', 'blitz', 'rapid', 'daily'].filter((c) => state.games.some((g) => g.time_class === c));
+function wireControls(key, store) {
+  const st = state[key];
+  $app.querySelectorAll('[data-period]').forEach((b) => (b.onclick = () => {
+    st.period = b.dataset.period; LS.set(store, st.period);
+    if (st.period === 'custom' && !st.from) { const d = new Date(); st.to = d.toISOString().slice(0, 10); d.setDate(d.getDate() - 14); st.from = d.toISOString().slice(0, 10); }
+    render();
+  }));
+  $app.querySelectorAll('[data-tc]').forEach((b) => (b.onclick = () => { st.tc = b.dataset.tc; render(); }));
+  $app.querySelector('#dFrom')?.addEventListener('change', (e) => { st.from = e.target.value; render(); });
+  $app.querySelector('#dTo')?.addEventListener('change', (e) => { st.to = e.target.value; render(); });
+  $app.querySelector('#scanStop')?.addEventListener('click', () => { stopScan(); render(); });
 }
 function renderInsights() {
   if (state.loading && !state.games.length) { $app.innerHTML = `<div class="ins-head"><h1>Insights</h1></div>${skeleton()}`; return; }
-  const S = currentStats();
-  const tipsList = makeTips(S, { courses: [{ side: 'w', name: 'English' }, { side: 'b', name: 'Sicilian / Dutch' }] });
-  $app.innerHTML = `<div class="ins-head"><div class="eyebrow">${PERIOD_LABEL[state.ins.period]} · ${state.ins.tc === 'all' ? 'all time controls' : state.ins.tc}</div><h1>Insights</h1><p>Everything your games say about how you play — and what to fix first.</p></div>
-    <div class="insights">${insightsHTML(S, { ...state.ins, tipsList, scan: state.scan })}</div>`;
-  $app.querySelectorAll('[data-period]').forEach((b) => (b.onclick = () => { state.ins.period = b.dataset.period; LS.set('pm-period', state.ins.period); render(); }));
-  $app.querySelectorAll('[data-tc]').forEach((b) => (b.onclick = () => { state.ins.tc = b.dataset.tc; render(); }));
-  $app.querySelectorAll('[data-scan]').forEach((b) => (b.onclick = () => startScan(+b.dataset.scan)));
-  $app.querySelector('#scanStop')?.addEventListener('click', () => { stopScan(); render(); });
+  const F = filterFacts(getFacts(), state.ins);
+  const S = computeStats(F);
+  const unscanned = F.slice(-30).filter((f) => !hasV2(f.url));
+  $app.innerHTML = `<div class="ins-head"><div class="kicker">Insights · ${esc(periodLabel(state.ins))}</div><h1>How you're playing</h1></div>
+    ${controlsHTML(state.ins, { periods: ['7d', '30d', '30g', 'custom'], tcs: tcsIn() })}
+    <div class="insights">${insightsHTML(S, { unscanned: unscanned.length, scan: state.scan })}</div>`;
+  wireControls('ins', 'pm-ins-period');
+  $app.querySelectorAll('[data-scan]').forEach((b) => (b.onclick = () => startScan([...unscanned].reverse().map((f) => f.g))));
   wireCharts($app);
 }
-
-// ---------- wrapped ----------
-function renderWrapped() {
-  const S = currentStats();
-  const slides = wrappedSlides(S, { profile: state.profile, periodLabel: PERIOD_LABEL[state.ins.period] });
-  if (!slides.length) { $app.innerHTML = '<div class="empty">No games in this range yet.</div>'; return; }
-  const i = Math.min(state.wrappedIdx, slides.length - 1);
-  const tipsList = makeTips(S).slice(0, 3);
-  $app.innerHTML = `<div class="wrapped">
-    <div class="w-top">
-      <div class="w-bars">${slides.map((_, k) => `<i class="${k < i ? 'done' : k === i ? 'cur' : ''}"></i>`).join('')}</div>
-      <div class="seg">${Object.entries(PERIOD_LABEL).map(([k, l]) => `<button data-period="${k}" class="${state.ins.period === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-    </div>
-    <div class="w-slide bg-${slides[i].bg}" id="wslide">${slides[i].html}</div>
-    <div class="w-nav"><button class="btn" id="wprev" ${i === 0 ? 'disabled' : ''}>←</button><span>${i + 1} / ${slides.length}</span><button class="btn primary" id="wnext">${i === slides.length - 1 ? 'Done' : 'Next →'}</button></div>
-  </div>`;
-  const list = $app.querySelector('[data-tips]');
-  if (list) list.innerHTML = tipsList.map((t, k) => `<div><b>${k + 1}.</b> ${esc(t.title)}</div>`).join('');
-  const go = (d) => {
-    const n = i + d;
-    if (n >= slides.length) { navigate('#/insights'); return; }
-    if (n < 0) return;
-    state.wrappedIdx = n; play(d > 0 ? 'move' : 'tick'); renderWrapped();
-    const txt = document.getElementById('wslide')?.innerText.replace(/\s+/g, ' ');
-    if (txt) say(speakText(txt));
-  };
-  $app.querySelector('#wnext').onclick = () => go(1);
-  $app.querySelector('#wprev').onclick = () => go(-1);
-  $app.querySelector('#wslide').onclick = (e) => { if (!e.target.closest('a,button')) go(1); };
-  $app.querySelectorAll('[data-period]').forEach((b) => (b.onclick = () => { state.ins.period = b.dataset.period; LS.set('pm-period', state.ins.period); state.wrappedIdx = 0; render(); }));
+function renderMistakes() {
+  if (state.loading && !state.games.length) { $app.innerHTML = `<div class="ins-head"><h1>Mistakes</h1></div>${skeleton()}`; return; }
+  const F = filterFacts(getFacts(), state.mis);
+  const M = aggregate(F);
+  $app.innerHTML = `<div class="ins-head"><div class="kicker">Mistakes · ${esc(periodLabel(state.mis))}</div><h1>What you keep missing</h1><p>Only recent games count here, so this is how you play now, not how you played a year ago.</p></div>
+    ${controlsHTML(state.mis, { periods: ['7d', '30d', 'since', 'custom'], tcs: tcsIn() })}
+    <div class="insights">${mistakesHTML(M, { scan: state.scan, label: periodLabel(state.mis) })}</div>`;
+  wireControls('mis', 'pm-mis-period');
+  $app.querySelector('[data-mscan]')?.addEventListener('click', () => startScan([...M.todo].reverse().map((f) => f.g)));
+  $app.querySelectorAll('[data-ex]').forEach((b) => (b.onclick = () => {
+    const g = state.games.find((x) => x.url === b.dataset.ex);
+    if (g) startReview(g.pgn, { url: g.url, timeClass: g.time_class, ply: +b.dataset.ply });
+  }));
 }
 
 function renderProgress() {
@@ -508,7 +537,7 @@ function renderMiniBoard(fen) {
 // ---------- analysis board ----------
 const anaCtx = {
   getEngine, play, playMove, say, speakText, isNarrating, toggleNarrate, canNarrate, isMine,
-  onBack: () => goHome(), toast: (t) => toast(t),
+  onBack: () => navigate(state.game?.meta?.sample ? '#/' : '#/analysis'), toast: (t) => toast(t),
   themes: THEMES, theme: () => state.theme,
   setTheme: (k) => { state.theme = k; LS.set('pm-theme', k); applyTheme(); },
 };
@@ -521,8 +550,6 @@ document.addEventListener('keydown', (e) => {
   if (e.target.closest('input, textarea')) return;
   if (e.key === 'm') { toggleMute(); paintMute(); return; }
   if (e.key === 'n' && state.view === 'review') { toggleNarrate(); render(); toast(isNarrating() ? 'Narration on' : 'Narration off'); return; }
-  if (state.view === 'wrapped' && (e.key === 'ArrowRight' || e.key === ' ')) { e.preventDefault(); document.getElementById('wnext')?.click(); return; }
-  if (state.view === 'wrapped' && e.key === 'ArrowLeft') { document.getElementById('wprev')?.click(); return; }
   if (state.view !== 'review' || !state.analysis || e.metaKey || e.ctrlKey || e.altKey) return;
   state.analysis.key(e);
 });

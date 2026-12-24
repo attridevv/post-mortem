@@ -3,7 +3,6 @@
 // to move, right-click to draw, lichess-style move list with glyphs and inline comments.
 import { Chess } from '../vendor/chess.js';
 import { CLASSES, CLASS_ORDER, fmtScore, winPct, uciToSan } from './review.js';
-import { explainMove } from './explain.js';
 import { squareXY, arrowSVG, boardHTML } from './board.js';
 import { LS } from './games.js';
 
@@ -123,15 +122,14 @@ export function createAnalysis(review, game, ctx) {
     return null;
   }
 
-  // ---------------- why ----------------
-  const whyCache = new Map();
-  function why(fen, line, prevMove) {
-    const k = `${fen}|${line.pv?.[0]}`;
-    if (!whyCache.has(k)) {
-      let w; try { w = explainMove(fen, line.pv, line, { prevMove }); } catch { w = { reasons: [], text: '' }; }
-      whyCache.set(k, w);
-    }
-    return whyCache.get(k);
+  // ---------------- lines as numbered move sequences ----------------
+  function lineText(fen, sans, max = 8) {
+    const num0 = +fen.split(' ')[5], white0 = fen.split(' ')[1] === 'w';
+    return sans.slice(0, max).map((s, k) => {
+      const wm = (white0 ? k : k + 1) % 2 === 0;
+      const n = num0 + Math.floor((white0 ? k : k + 1) / 2);
+      return `${wm ? `${n}. ` : k === 0 ? `${n}… ` : ''}${s}`;
+    }).join(' ');
   }
 
   // ---------------- navigation ----------------
@@ -163,11 +161,8 @@ export function createAnalysis(review, game, ctx) {
     if (!isMain(n)) { ctx.say(ctx.speakText(`${n.san}.`)); return; }
     const p = n.rp;
     const who = myColor ? (p.color === myColor ? 'You played' : 'Your opponent played') : `${p.color === 'w' ? 'White' : 'Black'} played`;
-    let text = `${who} ${p.san}. ${p.note}`;
-    if (p.best && p.best.uci !== p.uci && !['book', 'forced', 'best', 'excellent'].includes(p.cls)) {
-      const w = why(review.fens[p.i], { ...p.best.score, pv: review.evals[p.i].lines[0].pv }, p.i > 0 ? review.plies[p.i - 1].move : null);
-      if (w.text) text += ` Why? ${w.text}`;
-    }
+    let text = `${who} ${p.san}. ${CLASSES[p.cls].label}.`;
+    if (p.best && p.best.uci !== p.uci && ERR.includes(p.cls)) text += ` Best was ${p.best.san}.`;
     setTimeout(() => ctx.say(ctx.speakText(text)), 220);
   }
 
@@ -438,11 +433,9 @@ export function createAnalysis(review, game, ctx) {
     const lines = liveLines().filter((l) => l.pv?.length);
     if (!lines.length) return A.live?.over ? '' : '<div class="pv-line empty">Thinking…</div>';
     const fen = A.node.fen;
-    const prevMove = A.node.move || null;
     return lines.map((l, i) => {
       const san = uciToSan(fen, l.pv, 12);
       const neg = l.mate != null ? l.mate < 0 : l.cp < 0;
-      const w = why(fen, l, prevMove);
       const num0 = +fen.split(' ')[5], white0 = fen.split(' ')[1] === 'w';
       const moves = san.map((s, k) => {
         const wm = (white0 ? k : k + 1) % 2 === 0;
@@ -452,7 +445,7 @@ export function createAnalysis(review, game, ctx) {
       }).join(' ');
       return `<div class="pv-line ${i === 0 ? 'top' : ''}" data-line="${i}">
         <span class="pv-ev ${neg ? 'neg' : ''}">${fmtScore(l)}</span>
-        <div class="pv-body"><div class="pv-moves">${moves}</div>${w.text ? `<div class="pv-why">${i === 0 ? '<b>Why:</b> ' : ''}${esc(w.text)}</div>` : ''}</div>
+        <div class="pv-body"><div class="pv-moves">${moves}</div></div>
       </div>`;
     }).join('');
   }
@@ -467,10 +460,9 @@ export function createAnalysis(review, game, ctx) {
     else if (pr.result === 'no') { icon = '✗'; msg = `<b>${esc(pr.san)}</b> isn’t it${pr.evalTxt ? ` (${esc(pr.evalTxt)})` : ''}. Try another move.`; }
     else if (pr.result === 'thinking') { icon = '…'; msg = `Checking <b>${esc(pr.san)}</b>…`; }
     else msg = `<b>${p.color === 'w' ? 'White' : 'Black'} to play.</b> You played <b>${esc(p.san)}</b> here — ${/^[aeiou]/.test(label) ? 'an' : 'a'} ${label}. Find a better move.`;
-    const bw = p.best ? why(review.fens[pr.i], { ...p.best.score, pv: review.evals[pr.i].lines[0].pv }, pr.i > 0 ? review.plies[pr.i - 1].move : null) : null;
     return `<div class="learn ${pr.result || 'ask'}">
       <div class="learn-top"><span class="learn-ico">${icon}</span><div><div class="kicker">Learn from your mistakes · ${at}/${total.length}</div><div class="learn-msg">${msg}</div></div></div>
-      ${(pr.showAnswer || pr.result === 'ok') && bw?.text ? `<div class="whybox"><b>Why ${esc(p.best.san)}:</b> ${esc(bw.text)}<div class="line">${esc(p.bestLine.slice(0, 6).join(' '))}</div></div>` : ''}
+      ${(pr.showAnswer || pr.result === 'ok') && p.best ? `<div class="linebox"><span class="kicker">Best line</span><div class="line">${esc(lineText(review.fens[pr.i], p.bestLine, 8))}</div></div>` : ''}
       <div class="acts">
         ${pr.result === 'ok' ? `<button class="btn small primary" id="nextMistake">Next mistake →</button>` : `<button class="btn small" id="showAns">${pr.showAnswer ? 'Hide solution' : 'View the solution'}</button><button class="btn small" id="nextMistake">Skip this move</button>`}
         <button class="btn small ghost" id="exitPrac">Done</button>
@@ -505,30 +497,27 @@ export function createAnalysis(review, game, ctx) {
       const ll = liveLines().filter((l) => l.pv?.length);
       const anchor = mainAnchor(n);
       let depth = 0; for (let k = n; k !== anchor; k = k.parent) depth++;
-      const w = ll[0] ? why(n.fen, ll[0], n.move) : null;
-      const bestSan = ll[0] ? uciToSan(n.fen, ll[0].pv, 1)[0] : null;
+      const bestSeq = ll[0] ? uciToSan(n.fen, ll[0].pv, 6) : null;
       return `<div class="cmt var"><div class="cmt-head"><span class="cmt-cls">${n.engine ? 'Engine line' : 'Your variation'}</span><span class="cmt-sub">${depth} move${depth === 1 ? '' : 's'} off the game</span></div>
-        ${bestSan && w?.text ? `<div class="cmt-msg"><b>Best now: ${esc(bestSan)}.</b> ${esc(w.text)}</div>` : A.ceval ? '' : '<div class="cmt-msg dim">Turn the engine on (L) to see the best reply.</div>'}
+        ${bestSeq?.length ? `<div class="linebox"><span class="kicker">Best now</span><div class="line">${esc(lineText(n.fen, bestSeq, 6))}</div></div>` : A.ceval ? '' : '<div class="cmt-msg dim">Turn the engine on (L) to see the best reply.</div>'}
         <div class="acts"><button class="btn small" id="backMain">↩ Back to the game</button>${n.mine ? '<button class="btn small ghost" id="delVar">Delete line</button>' : ''}</div></div>`;
     }
     const p = n.rp;
     const playedBest = p.best && p.best.uci === p.uci;
-    const prevMove = p.i > 0 ? review.plies[p.i - 1].move : null;
-    const bestWhy = p.best && !['book', 'forced'].includes(p.cls) ? why(review.fens[p.i], { ...p.best.score, pv: review.evals[p.i].lines[0].pv }, prevMove) : null;
     const isErr = ERR.includes(p.cls);
+    const showBest = p.best && !playedBest && !['book', 'forced'].includes(p.cls);
     return `<div class="cmt cls-${p.cls}" style="--c:${CLASSES[p.cls].color}">
-      <div class="cmt-head">${badge(p.cls)}<span class="cmt-cls">${moveNo(n)}${colorOf(n) === 'w' ? '.' : '…'} ${esc(p.san)} is ${PHRASE[p.cls]}</span><span class="cmt-sub">${p.phase[0].toUpperCase() + p.phase.slice(1)}</span></div>
-      <div class="cmt-msg">${esc(p.note)}</div>
-      ${bestWhy?.text ? `<div class="whybox"><b>${playedBest ? 'Why it works' : `Why ${esc(p.best.san)} was better`}:</b> ${esc(bestWhy.text)}</div>` : ''}
+      <div class="cmt-head">${badge(p.cls)}<span class="cmt-cls">${moveNo(n)}${colorOf(n) === 'w' ? '.' : '…'} ${esc(p.san)}</span><span class="cmt-lab" style="color:${CLASSES[p.cls].color}">${CLASSES[p.cls].label}</span><span class="cmt-sub">${p.phase[0].toUpperCase() + p.phase.slice(1)}</span></div>
+      ${showBest ? `<div class="linebox"><span class="kicker">Best was ${esc(p.best.san)}</span><div class="line">${esc(lineText(review.fens[p.i], p.bestLine, 8))}</div></div>` : ''}
       ${isErr && p.best ? `<div class="acts"><button class="btn small primary" id="retry">Retry this move</button></div>` : ''}
     </div>`;
   }
 
   // ---- move list (lichess "tview") ----
   function mvSpan(n, withNum) {
-    const g = n.rp ? GLYPH[n.rp.cls] : null;
+    const c = n.rp && n.rp.cls !== 'forced' ? n.rp.cls : null;
     const num = withNum ? `<i class="vnum">${moveNo(n)}${colorOf(n) === 'w' ? '.' : '…'}</i>` : '';
-    return `${num}<span class="vm ${n === A.node ? 'cur' : ''} ${n.engine ? 'eng' : ''}" data-id="${n.id}">${esc(n.san)}${g ? `<b style="color:${GCOL[n.rp.cls]}">${g}</b>` : ''}</span>`;
+    return `${num}<span class="vm ${n === A.node ? 'cur' : ''} ${n.engine ? 'eng' : ''}" data-id="${n.id}">${esc(n.san)}${c ? `<i class="mb" style="--c:${CLASSES[c].color}" title="${CLASSES[c].label}">${CLASSES[c].glyph}</i>` : ''}</span>`;
   }
   function seqHTML(n, depth) {
     let h = mvSpan(n, true);
@@ -552,7 +541,7 @@ export function createAnalysis(review, game, ctx) {
       const lab = CLASSES[p.cls].label;
       return `<div class="icmt"><b style="color:${GCOL[p.cls]}">${lab}.</b> ${p.best ? `<span class="best-san">${esc(p.best.san)}</span> was best.` : ''}</div>`;
     }
-    if (p.cls === 'brilliant' || p.cls === 'great') return `<div class="icmt"><b style="color:${GCOL[p.cls]}">${CLASSES[p.cls].label} move!</b> ${esc(p.note)}</div>`;
+    if (p.cls === 'brilliant' || p.cls === 'great') return `<div class="icmt"><b style="color:${GCOL[p.cls]}">${CLASSES[p.cls].label} move!</b></div>`;
     return '';
   }
   function tviewHTML() {
@@ -564,8 +553,8 @@ export function createAnalysis(review, game, ctx) {
       const white = colorOf(n) === 'w';
       const ev = n.rp.evalAfter;
       const mvCell = (x) => {
-        const g = GLYPH[x.rp.cls];
-        return `<span class="tm ${x === cur ? 'cur' : ''} ${A.practice && x.idx > A.practice.i ? 'spoiler' : ''}" data-id="${x.id}">${esc(x.san)}${g ? `<b style="color:${GCOL[x.rp.cls]}">${g}</b>` : ''}<em>${fmtScore(ev)}</em></span>`;
+        const c = x.rp.cls !== 'forced' ? x.rp.cls : null;
+        return `<span class="tm ${x === cur ? 'cur' : ''} ${A.practice && x.idx > A.practice.i ? 'spoiler' : ''}" data-id="${x.id}">${c ? `<i class="mb" style="--c:${CLASSES[c].color}" title="${CLASSES[c].label}">${CLASSES[c].glyph}</i>` : '<i class="mb none"></i>'}<span class="tsan">${esc(x.san)}</span><em>${fmtScore(ev)}</em></span>`;
       };
       if (white) { h += `<span class="ti">${moveNo(n)}</span>${mvCell(n)}`; needBlackNum = false; }
       else {
@@ -679,30 +668,39 @@ export function createAnalysis(review, game, ctx) {
     </div>`;
   }
   function underHTML() {
-    const tabs = [['eval', 'Computer analysis'], ['times', 'Move times'], ['classes', 'Move classes'], ['pgn', 'FEN & PGN']];
+    const tabs = [['eval', 'Evaluation'], ['times', 'Move times'], ['pgn', 'FEN & PGN']];
     let body;
     if (A.tab === 'times') body = `<div class="chart-box">${timeChart()}<div class="ctip" id="ctip"></div></div><div class="chart-cap"><span><i style="background:#e6e1d8"></i>White · seconds per move</span><span><i style="background:#8d877d"></i>Black</span><span><i class="outline"></i>outlined = mistake/blunder</span></div>`;
-    else if (A.tab === 'classes') body = classesHTML();
     else if (A.tab === 'pgn') body = `<label class="fen-row"><span>FEN</span><input id="fenBox" readonly value="${esc(boardFen())}"/><button class="btn small" data-copy="fenBox">Copy</button></label>
       <textarea id="pgnBox" readonly rows="7">${esc(pgnText())}</textarea>
       <div class="acts"><button class="btn small" data-copy="pgnBox">Copy annotated PGN</button>${game.meta?.url ? `<a class="btn small ghost" href="${esc(game.meta.url)}" target="_blank" rel="noopener">Open on chess.com ↗</a>` : ''}</div>`;
     else body = `<div class="chart-box">${evalChart()}<div class="ctip" id="ctip"></div></div><div class="acc-grid">${accRow('w')}${accRow('b')}</div>`;
     return `<div class="under-tabs">${tabs.map(([k, l]) => `<button class="${A.tab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}</div><div class="under-body">${body}</div>`;
   }
-  function classesHTML() {
-    const Wd = review.white, Bd = review.black;
-    const maxCount = Math.max(1, ...CLASS_ORDER.flatMap((k) => [Wd.counts[k], Bd.counts[k]]));
-    const rows = CLASS_ORDER.map((k) => {
-      const w = Wd.counts[k], b = Bd.counts[k];
-      return `<div class="crow ${w + b === 0 ? 'zero' : 'click'}" data-jump="${k}">
-        <span class="bar l"><i style="width:${(w / maxCount) * 100}%;background:${CLASSES[k].color}"></i></span>
-        <span class="n">${w}</span><span class="lab">${badge(k)}${CLASSES[k].label}</span><span class="n">${b}</span>
-        <span class="bar r"><i style="width:${(b / maxCount) * 100}%;background:${CLASSES[k].color}"></i></span>
-      </div>`;
+  // ---- game report: accuracy, every move class, phase grades ----
+  const GRADES = [[90, 'Excellent', '#81b64c'], [80, 'Good', '#95b776'], [70, 'Okay', '#f0c13a'], [55, 'Shaky', '#f59a3c'], [0, 'Poor', '#e02f22']];
+  const grade = (acc) => GRADES.find(([t]) => acc >= t);
+  const REPORT_CLASSES = ['brilliant', 'great', 'best', 'excellent', 'good', 'book', 'inaccuracy', 'mistake', 'miss', 'blunder'];
+  function reportHTML() {
+    const W = review.white, B = review.black, h = review.headers;
+    const nm = (c) => esc((c === 'w' ? h.White : h.Black) || (c === 'w' ? 'White' : 'Black'));
+    const accCell = (s, c) => `<div class="rp-acc ${myColor === c ? 'me' : ''}"><span class="rp-name"><i class="pdot ${c}"></i>${nm(c)}${myColor === c ? '<span class="you">you</span>' : ''}</span><b>${s.accuracy != null ? s.accuracy.toFixed(1) : '–'}</b><small>accuracy</small><span class="rp-rating">${s.rating ? `plays like ≈${s.rating}` : ''}</span></div>`;
+    const rows = REPORT_CLASSES.map((k) => {
+      const w = W.counts[k], b = B.counts[k];
+      return `<button class="rp-row ${w + b ? '' : 'zero'}" data-jump="${k}" style="--c:${CLASSES[k].color}"><span class="n ${w ? '' : 'z'}">${w}</span><span class="lab"><i class="mb" style="--c:${CLASSES[k].color}">${CLASSES[k].glyph}</i>${CLASSES[k].label}</span><span class="n ${b ? '' : 'z'}">${b}</span></button>`;
     }).join('');
-    const ph = (side, name) => { const p = side.phases[name]; return p ? `<span class="v">${p.accuracy.toFixed(0)}%${p.worst ? badge(p.worst) : ''}</span>` : '<span class="v">—</span>'; };
-    return `<div class="counts">${rows}</div>
-      <div class="phases">${['opening', 'middlegame', 'endgame'].map((n) => `${ph(Wd, n)}<span class="ph">${n[0].toUpperCase() + n.slice(1)}</span>${ph(Bd, n)}`).join('')}</div>`;
+    const phCell = (s, name) => {
+      const p = s.phases[name];
+      if (!p) return '<span class="ph-v none">—</span>';
+      const [, label, color] = grade(p.accuracy);
+      return `<span class="ph-v" style="--c:${color}" title="${p.accuracy.toFixed(0)}% accuracy"><b>${label}</b><small>${p.accuracy.toFixed(0)}%</small></span>`;
+    };
+    const phases = ['opening', 'middlegame', 'endgame'].map((n) => `<div class="ph-row">${phCell(W, n)}<span class="ph-n">${n[0].toUpperCase() + n.slice(1)}</span>${phCell(B, n)}</div>`).join('');
+    return `<div class="panel report">
+      <div class="rp-accs">${accCell(W, 'w')}${accCell(B, 'b')}</div>
+      <div class="rp-table">${rows}</div>
+      <div class="rp-phases"><div class="kicker">Phase grades</div>${phases}</div>
+    </div>`;
   }
 
   function gameCard() {
@@ -736,13 +734,14 @@ export function createAnalysis(review, game, ctx) {
       <div class="ana">
         <aside class="ana-side">
           ${gameCard()}
+          ${reportHTML()}
           <div class="panel side-acts">
             ${myColor ? `<button class="btn primary block" id="learn" ${learnN ? '' : 'disabled'}>${pr ? 'Restart practice' : `Learn from your mistakes${learnN ? ` · ${learnN}` : ''}`}</button>` : ''}
             ${review.keyMoments.length ? `<div class="km"><button class="btn small" data-key="-1">◀ Key moment</button><button class="btn small" data-key="1">Key moment ▶</button></div>` : ''}
             ${ctx.canNarrate() ? `<button class="btn small ghost block" id="narrate" aria-pressed="${ctx.isNarrating()}">${ctx.isNarrating() ? '🗣 Narration on' : '🗣 Narrate the review'} <kbd>N</kbd></button>` : ''}
-            <button class="btn small ghost block" id="back">← Your games</button>
+            <button class="btn small ghost block" id="back">← Back to games</button>
           </div>
-          <div class="panel keys"><b>Keys</b> ← → move · ↑ ↓ start/end · Space best move · L engine · F flip · X clear drawings · Esc exit</div>
+
         </aside>
         <section class="ana-main">
           ${playerStrip(A.flipped ? 'w' : 'b')}
